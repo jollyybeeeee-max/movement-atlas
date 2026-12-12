@@ -1709,6 +1709,7 @@ let searchTerm='';
 
 function sparkline(hist){
   if(!hist||hist.length<2)return '';
+  hist=sortHist(hist.slice());
   const vals=hist.map(h=>h.w);
   const min=Math.min(...vals),max=Math.max(...vals);
   const span=(max-min)||1;
@@ -1716,18 +1717,24 @@ function sparkline(hist){
   const pts=hist.map((h,i)=>{
     const x=pad+(i/(hist.length-1))*(W-pad*2);
     const y=H-pad-((h.w-min)/span)*(H-pad*2);
-    return [x,y];
+    return [x,y,h];
   });
   const d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
-  const dots=pts.map(p=>`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.6" fill="var(--ember)"/>`).join('');
+  const dots=pts.map(p=>`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.6" fill="var(--ember)"${p[2].lite?' fill-opacity="0.35"':''}/>`).join('');
+  const lab=h=>`${esc(h.d)} · ${h.a?'보조 ':''}${h.w}kg`;
+  const anyLite=hist.some(h=>h.lite);
   return `<div class="spark">
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
       <path d="${d}" fill="none" stroke="var(--ember)" stroke-width="1.6" stroke-linejoin="round"/>
       ${dots}
     </svg>
-    <div class="hist-row"><span>${esc(hist[0].d)} · ${hist[0].w}kg</span><span>${esc(hist[hist.length-1].d)} · ${hist[hist.length-1].w}kg</span></div>
+    <div class="hist-row"><span>${lab(hist[0])}</span><span>${lab(hist[hist.length-1])}</span></div>
+    ${(hist.some(h=>h.a)||anyLite)?`<div class="hist-row"><span>${hist.some(h=>h.a)?'보조 무게는 낮을수록 좋아요':''}</span><span>${anyLite?'연한 점 = 생리 중 낮춘 무게':''}</span></div>`:''}
   </div>`;
 }
+// 점 정렬 키: 전체 날짜(f)가 없으면 2026년으로 본다(예전 기록은 모두 2026년)
+function histKey(h){return h.f||('2026-'+h.d);}
+function sortHist(arr){return arr.sort((a,b)=>histKey(a)<histKey(b)?-1:histKey(a)>histKey(b)?1:0);}
 
 function renderAtlas(){
   renderFilters();
@@ -2023,10 +2030,11 @@ document.getElementById('edSave').addEventListener('click',async()=>{
   const wv=parseFloat(document.getElementById('edWeight').value);
   if(isFinite(wv)&&wv>0){
     if(!weights[id])weights[id]=[];
-    const today=new Date().toISOString().slice(5,10);
-    const last=weights[id][weights[id].length-1];
-    if(last&&last.d===today) last.w=wv;
-    else weights[id].push({d:today,w:wv});
+    const full=ymd(new Date()), today=full.slice(5);
+    const last=weights[id].find(h=>!h.s&&histKey(h)===full);
+    if(last) last.w=wv;
+    else weights[id].push({d:today,f:full,w:wv});
+    sortHist(weights[id]);
     await saveWeights();
   }
 
@@ -2178,7 +2186,7 @@ function normName(x){
   return (x||'').toLowerCase()
     .replace(/[\s()（）·\-–—:：,.!?~*]/g,'')
     .replace(/쓰/g,'스')
-    .replace(/렉/g,'렛');
+    .replace(/[렉랙랫]/g,'렛');
 }
 
 const CAT_HINTS=[
@@ -3692,6 +3700,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'25', d:'2026-12-12', body:'시트 기록의 동작별 무게가 도감 중량 추이에 자동으로 반영 — 운동한 날짜로 점이 찍히고 최근 기록 문구도 바뀜\n어시스트 풀업은 보조 무게로 표시, 생리 중 낮춘 무게는 연한 점으로 구분\n중량 추이를 날짜순으로 정렬'},
   {v:'24', d:'2026-11-26', body:'시트 연동을 캘린더 하단에서 설정 안으로 이동 — 화면이 깔끔해지고 자동 동기화는 그대로\n설정에서 마지막 동기화 시각을 한눈에 확인'}
 ];
 const APP_VERSION=CHANGELOG[0].v;
@@ -3858,10 +3867,11 @@ async function logToAtlas(name, weight, reps, sets, roleHint){
   const w=parseFloat(weight);
   if(isFinite(w)&&w>0){
     if(!weights[id]) weights[id]=[];
-    const today=new Date().toISOString().slice(5,10);
-    const last=weights[id][weights[id].length-1];
-    if(last&&last.d===today) last.w=w;
-    else weights[id].push({d:today,w});
+    const full=ymd(new Date()), today=full.slice(5);
+    const last=weights[id].find(h=>!h.s&&histKey(h)===full);
+    if(last) last.w=w;
+    else weights[id].push({d:today,f:full,w});
+    sortHist(weights[id]);
     await saveWeights();
   }
   return true;
@@ -3957,6 +3967,114 @@ function applySheetRows(rows){
   }
   return Object.keys(byDay).length;
 }
+/* ---- 시트 '동작·세트·무게' → 도감 중량 추이 (Vol. 25) ----
+   예: "힙쓰러스트 10kg×15×3 / 아웃타이(힙 어브덕션) 47kg×20×3"
+   무게(kg)가 있는 동작만 반영. 시트에서 온 점은 s:1 표시, 동기화할 때마다 새로 계산.
+   같은 날 앱에서 직접 기록한 점이 있으면 그걸 우선한다. */
+function parseSheetMoves(detail){
+  const out=[];
+  String(detail||'').split(/\s*\/\s+|\s*\n\s*/).forEach(seg=>{
+    seg=seg.trim(); if(!seg) return;
+    const kgRe=/(\d+(?:\.\d+)?)(?:\s*[~-]\s*(\d+(?:\.\d+)?))?\s*kg\s*(?:씩|까지)?(?:\s*[×x*]\s*(\d+))?(?:\s*[×x*]\s*(\d+))?/gi;
+    const hits=[]; let m;
+    while((m=kgRe.exec(seg))){
+      const a=parseFloat(m[1]), b=m[2]?parseFloat(m[2]):a;
+      hits.push({lo:Math.min(a,b),hi:Math.max(a,b),reps:m[3]||'',sets:m[4]||''});
+    }
+    if(!hits.length) return;
+    let head=seg.slice(0,seg.search(/\d/)).trim();
+    const alt=((head.match(/\(([^)]*)\)/)||[])[1]||'').trim();
+    let name=head.replace(/\([^)]*\)/g,' ').replace(/\s*(보조|맨몸)\s*$/,'').replace(/[,·:]+\s*$/,'').trim();
+    if(!name) return;
+    const assist=/어시스트|보조/.test(seg);
+    let pick=hits[0];
+    hits.forEach(h=>{
+      if(assist){ if(h.lo<pick.lo) pick=h; }
+      else if(h.hi>pick.hi) pick=h;
+    });
+    const w=assist?pick.lo:pick.hi;
+    if(!(w>0)) return;
+    let sets=pick.sets;
+    if(!sets){ const n=hits.filter(h=>(assist?h.lo:h.hi)===w).length; if(n>1) sets=String(n); }
+    out.push({name,alt,w,reps:pick.reps,sets,assist});
+  });
+  return out;
+}
+const SHEET_ALIAS=[[/힙\s*어브덕션|어브덕션/,'아웃타이'],[/힙\s*어덕션|어덕션/,'이너타이'],[/랙풀|렉풀/,'렉풀'],[/파타나/,'파나타']];
+function findExercise(names){
+  const items=allItems();
+  const list=names.filter(Boolean);
+  names.filter(Boolean).forEach(nm=>SHEET_ALIAS.forEach(([re,to])=>{ if(re.test(nm)) list.push(nm.replace(re,to)); }));
+  for(const nm of list){ const t=items.find(x=>x.name===nm); if(t) return t; }
+  for(const nm of list){ const n=normName(nm); const t=items.find(x=>normName(x.name)===n); if(t) return t; }
+  for(const nm of list){
+    const n=normName(nm); if(n.length<3) continue;
+    // 부분 일치는 직접 추가한 동작을 먼저 본다(예: 내가 만든 '아웃타이 머신'이 기본 '아웃타이 · 스탠딩'보다 우선)
+    const hit=x=>normName(x.name).includes(n)||n.includes(normName(x.name));
+    const t=items.find(x=>x.mine&&hit(x))||items.find(hit);
+    if(t) return t;
+  }
+  return null;
+}
+function applySheetWeights(rows){
+  const from=syncCfg.from||SYNC_FROM_DEFAULT;
+  const pts={}; // id -> [{...}]
+  let addedEx=false;
+  rows.forEach(r=>{
+    const full=parseSheetDate(r.date);
+    if(!full||full<from) return;
+    const lite=/생리/.test(String(r.memo||''))&&/\d+\s*[~-]\s*\d+\s*%/.test(String(r.memo||''));
+    parseSheetMoves(r.detail).forEach(mv=>{
+      let t=findExercise([mv.name,mv.alt]);
+      if(!t){
+        if(mv.name.length<2||mv.name.length>16||!/[가-힣]/.test(mv.name)||NOT_A_MOVE.test(mv.name)) return;
+        const uid='x'+Math.random().toString(36).slice(2,9);
+        userAdded.push({uid,cat:guessCat(mv.name+' '+mv.alt),name:mv.name,cue:'(시트 기록에서 추가된 동작)',record:''});
+        addedEx=true;
+        t=allItems().find(x=>x.id==='u:'+uid);
+        if(!t) return;
+      }
+      const p={d:full.slice(5),f:full,w:mv.w,s:1};
+      if(mv.assist) p.a=1;
+      if(lite) p.lite=1;
+      if(mv.reps) p.r=mv.reps;
+      if(mv.sets) p.st=mv.sets;
+      const arr=(pts[t.id]=pts[t.id]||[]);
+      const same=arr.find(x=>x.f===full);
+      if(same){ if(mv.assist?(mv.w<same.w):(mv.w>same.w)) Object.assign(same,p); }
+      else arr.push(p);
+    });
+  });
+  // 예전 시트 점을 지우고 새로 넣는다
+  Object.keys(weights).forEach(id=>{
+    const keep=(weights[id]||[]).filter(h=>!h.s);
+    if(keep.length!==(weights[id]||[]).length) weights[id]=keep;
+  });
+  const touched=[];
+  Object.keys(pts).forEach(id=>{
+    const arr=weights[id]=weights[id]||[];
+    pts[id].forEach(p=>{
+      if(arr.some(h=>!h.s&&histKey(h)===p.f)) return; // 같은 날 직접 기록이 우선
+      arr.push(p);
+    });
+    sortHist(arr);
+    touched.push(id);
+  });
+  // 가장 최근 점이 시트 기록이면 '최근 기록' 문구도 맞춘다
+  touched.forEach(id=>{
+    const arr=weights[id]; const last=arr[arr.length-1];
+    if(!last||!last.s) return;
+    const label=((last.a?'보조 ':'')+last.w+'kg'+(last.r?' '+last.r+'회':'')+(last.st?' × '+last.st+'세트':'')+' ('+last.d.replace('-','/')+')').trim();
+    if(id.startsWith('u:')){
+      const t=userAdded.find(i=>'u:'+i.uid===id); if(t) t.record=label;
+    }else{
+      const base=BUILTIN.find(i=>'b:'+i.name===id)||{};
+      overrides[id]=Object.assign({cat:base.cat,name:base.name,cue:base.cue},overrides[id]||{},{record:label});
+    }
+  });
+  return {count:touched.length,addedEx};
+}
+
 let syncing=false;
 async function syncFromSheet(silent){
   if(!syncCfg.url){ if(!silent) toast('연동 주소를 먼저 넣어주세요'); return; }
@@ -3966,21 +4084,24 @@ async function syncFromSheet(silent){
     const j=await res.json();
     if(!j||!Array.isArray(j.rows)) throw new Error(j&&j.error||'bad');
     const days=applySheetRows(j.rows);
-    syncCfg.last=new Date().toISOString(); syncCfg.count=j.rows.length; syncCfg.days=days;
-    await saveCal(); await saveSync();
-    renderCalendar();
-    if(!silent) toast(days?'시트 기록 '+days+'일 반영':'반영할 기록 없음');
+    let wres={count:0,addedEx:false};
+    try{ wres=applySheetWeights(j.rows); }catch(err){ console.warn('weight sync',err); }
+    syncCfg.last=new Date().toISOString(); syncCfg.count=j.rows.length; syncCfg.days=days; syncCfg.moves=wres.count;
+    await saveCal(); await saveSync(); await saveWeights(); await saveOverrides();
+    if(wres.addedEx) await saveEx();
+    renderCalendar(); renderAtlas();
+    if(!silent) toast(days?'시트 기록 '+days+'일 · 동작 무게 '+wres.count+'개 반영':'반영할 기록 없음');
   }catch(e){
     if(!silent) toast('불러오기 실패 — 주소를 확인해주세요');
   }finally{ syncing=false; }
 }
 function syncBoxHtml(){
   const t=syncCfg.last?new Date(syncCfg.last):null;
-  const when=t?`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')} · ${syncCfg.days||0}일 반영`:'아직 동기화 안 함';
+  const when=t?`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')} · ${syncCfg.days||0}일 · 동작 무게 ${syncCfg.moves||0}개 반영`:'아직 동기화 안 함';
   return `<div class="sync-box"><div class="label" style="margin-bottom:6px">Sheet Sync</div>
     <input id="syncUrl" type="url" placeholder="Apps Script 웹앱 주소 붙여넣기" value="${esc(syncCfg.url||'')}">
     <div class="sync-row"><button id="syncSave">주소 저장</button><button class="main" id="syncNow">지금 불러오기</button></div>
-    <div class="sync-meta">마지막 동기화: ${when}<br>${(syncCfg.from||SYNC_FROM_DEFAULT).slice(5).replace('-','/')}부터의 시트 기록을 가져와요. 그 전 날짜와 직접 입력한 기록은 건드리지 않아요.</div></div>`;
+    <div class="sync-meta">마지막 동기화: ${when}<br>${(syncCfg.from||SYNC_FROM_DEFAULT).slice(5).replace('-','/')}부터의 시트 기록을 가져와요. '동작·세트·무게' 칸의 무게(kg)는 도감 중량 추이에도 반영돼요. 그 전 날짜와 직접 입력한 기록은 건드리지 않아요.</div></div>`;
 }
 function wireSyncBox(){
   const sv=document.getElementById('syncSave'), nw=document.getElementById('syncNow');
