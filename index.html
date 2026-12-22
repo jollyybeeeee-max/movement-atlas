@@ -1659,6 +1659,7 @@ const ROUTINE_KEY='saved_routines_v1';
 const WEIGHT_KEY='atlas_weights_v1';
 const COUNT_KEY='atlas_counts_v1';
 let userAdded=[], sessionLogs=[], openState={}, activeFilter='all', currentView='calendar';
+let sheetDone={}; // 시트 기록으로 센 수행 일수
 let overrides={}, hidden=[], photos={}, savedRoutines=[], weights={}, counts={};
 
 function idOf(item,isUser){return (isUser?'u:':'b:')+(isUser?item.uid:item.name);}
@@ -1668,12 +1669,12 @@ function allItems(){
   BUILTIN.forEach(i=>{
     const id='b:'+i.name;
     if(hidden.includes(id))return;
-    out.push({...i,...(overrides[id]||{}),id,photo:photos[id]||null,hist:weights[id]||[],count:counts[id]||0});
+    out.push({...i,...(overrides[id]||{}),id,photo:photos[id]||null,hist:weights[id]||[],count:(counts[id]||0)+(sheetDone[id]||0)});
   });
   userAdded.forEach(i=>{
     const id='u:'+i.uid;
     if(hidden.includes(id))return;
-    out.push({...i,...(overrides[id]||{}),id,mine:true,photo:photos[id]||null,hist:weights[id]||[],count:counts[id]||0});
+    out.push({...i,...(overrides[id]||{}),id,mine:true,photo:photos[id]||null,hist:weights[id]||[],count:(counts[id]||0)+(sheetDone[id]||0)});
   });
   return out;
 }
@@ -2186,6 +2187,8 @@ function normName(x){
   return (x||'').toLowerCase()
     .replace(/[\s()（）·\-–—:：,.!?~*]/g,'')
     .replace(/쓰/g,'스')
+    .replace(/푸시업/g,'푸쉬업')
+    .replace(/스퀏|스쾃/g,'스쿼트')
     .replace(/[렉랙랫]/g,'렛');
 }
 
@@ -2194,7 +2197,7 @@ const CAT_HINTS=[
   [/데드리프트|데드/,'hinge'],
   [/레그컬|햄스트링/,'hamstring'],
   [/로우|렛풀|렉풀|풀업|풀다운|매달|친업|랫/,'pull'],
-  [/프레스|레이즈|푸쉬|푸시|슈러그|페이스풀|딥스/,'push'],
+  [/프레스|플라이|레이즈|푸쉬|푸시|슈러그|페이스풀|딥스/,'push'],
   [/힙|글루트|타이|브릿지|킥백|둔근|내전|외전/,'glute'],
   [/플랭크|데드버그|니업|레그레이즈|복부|코어/,'core'],
   [/스트레칭|폼롤러|가슴들기|신전|웜업|정렬|호흡/,'align']
@@ -3700,6 +3703,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'27', d:'2026-12-23', body:'시트 동작 이름을 더 똑똑하게 찾기 — 푸시업/푸쉬업, 힙스러스트/힙쓰러스트 같은 표기 차이와 가벼운 오타를 같은 동작으로\n한 다리 레그컬·루마니안 데드리프트처럼 다른 동작은 따로 분리\n무게를 안 적은 동작(푸쉬업, 힙프레스 등)도 도감 횟수와 최근 기록에 반영'},
   {v:'26', d:'2026-12-12', body:'시트 오타로 자동 생성된 동작(예: 레그캐)을 다음 동기화 때 자동 정리\n스탠딩 아웃타이만 있을 때 \'아웃타이 · 앉아서\'를 만들어 머신 기록을 따로 모음'},
   {v:'25', d:'2026-12-12', body:'시트 기록의 동작별 무게가 도감 중량 추이에 자동으로 반영 — 운동한 날짜로 점이 찍히고 최근 기록 문구도 바뀜\n어시스트 풀업은 보조 무게로 표시, 생리 중 낮춘 무게는 연한 점으로 구분\n중량 추이를 날짜순으로 정렬\n아웃타이·이너타이는 \'스탠딩\'이라고 적힌 기록만 스탠딩으로, 나머지는 앉아서 하는 머신 쪽으로 반영'},
   {v:'24', d:'2026-11-26', body:'시트 연동을 캘린더 하단에서 설정 안으로 이동 — 화면이 깔끔해지고 자동 동기화는 그대로\n설정에서 마지막 동기화 시각을 한눈에 확인'}
@@ -3884,7 +3888,7 @@ async function logToAtlas(name, weight, reps, sets, roleHint){
 const SYNC_KEY='atlas_sheet_sync_v1';
 let syncCfg={url:'',last:'',count:0};
 function loadSync(){
-  return Store.get(SYNC_KEY).then(v=>{if(v){try{syncCfg=Object.assign(syncCfg,JSON.parse(v));}catch(e){}}}).catch(()=>{});
+  return Store.get(SYNC_KEY).then(v=>{if(v){try{syncCfg=Object.assign(syncCfg,JSON.parse(v));sheetDone=syncCfg.done||{};}catch(e){}}}).catch(()=>{});
 }
 function saveSync(){return Store.set(SYNC_KEY,JSON.stringify(syncCfg));}
 function sheetAct(name,part){
@@ -3972,20 +3976,30 @@ function applySheetRows(rows){
    예: "힙쓰러스트 10kg×15×3 / 아웃타이(힙 어브덕션) 47kg×20×3"
    무게(kg)가 있는 동작만 반영. 시트에서 온 점은 s:1 표시, 동기화할 때마다 새로 계산.
    같은 날 앱에서 직접 기록한 점이 있으면 그걸 우선한다. */
+// 무게 없이 적은 동작(맨몸·무게 미기록): "푸쉬업 15×3", "힙프레스(발바닥 높게)", "데드버그+브릿지"
+function parseBodyMove(seg){
+  const alt=((seg.match(/\(([^)]*)\)/)||[])[1]||'').trim();
+  const txt=seg.replace(/\([^)]*\)/g,' ').trim();
+  const m=txt.match(/(\d+)\s*(?:회|개)?\s*(?:씩)?\s*(?:[×x*]\s*(\d+))?/);
+  const head=(m?txt.slice(0,m.index):txt).trim();
+  return head.split(/\s*\+\s*/).map(n=>n.replace(/[,·:]+\s*$/,'').replace(/\s+/g,' ').trim())
+    .filter(n=>n&&!/스트레칭|걷기|달리기|러닝|요가|페이스|클래스|라운드|경사/.test(n))
+    .map(name=>({name,alt,w:0,reps:m?m[1]:'',sets:(m&&m[2])||'',assist:false}));
+}
 function parseSheetMoves(detail){
   const out=[];
   String(detail||'').split(/\s*\/\s+|\s*\n\s*/).forEach(seg=>{
     seg=seg.trim(); if(!seg) return;
-    const kgRe=/(\d+(?:\.\d+)?)(?:\s*[~-]\s*(\d+(?:\.\d+)?))?\s*kg\s*(?:씩|까지)?(?:\s*[×x*]\s*(\d+))?(?:\s*[×x*]\s*(\d+))?/gi;
+    const kgRe=/(\d+(?:\.\d+)?)(?:\s*(?:kg)?\s*[~→-]\s*(\d+(?:\.\d+)?))?\s*kg\s*(?:씩|까지)?(?:\s*[×x*]\s*(\d+))?(?:\s*[×x*]\s*(\d+))?/gi;
     const hits=[]; let m;
     while((m=kgRe.exec(seg))){
       const a=parseFloat(m[1]), b=m[2]?parseFloat(m[2]):a;
       hits.push({lo:Math.min(a,b),hi:Math.max(a,b),reps:m[3]||'',sets:m[4]||''});
     }
-    if(!hits.length) return;
+    if(!hits.length){ parseBodyMove(seg).forEach(x=>out.push(x)); return; }
     let head=seg.slice(0,seg.search(/\d/)).trim();
     const alt=((head.match(/\(([^)]*)\)/)||[])[1]||'').trim();
-    let name=head.replace(/\([^)]*\)/g,' ').replace(/\s*(보조|맨몸)\s*$/,'').replace(/[,·:]+\s*$/,'').trim();
+    let name=head.replace(/\([^)]*\)/g,' ').replace(/\s*(보조|맨몸)\s*$/,'').replace(/[,·:]+\s*$/,'').replace(/\s+(각|각각|양손|한손|양쪽|한쪽)\s*$/,'').replace(/\s+/g,' ').trim();
     if(!name) return;
     const assist=/어시스트|보조/.test(seg);
     let pick=hits[0];
@@ -4001,26 +4015,68 @@ function parseSheetMoves(detail){
   });
   return out;
 }
-const SHEET_ALIAS=[[/힙\s*어브덕션|어브덕션/,'아웃타이'],[/힙\s*어덕션|어덕션/,'이너타이'],[/랙풀|렉풀/,'렉풀'],[/파타나/,'파나타']];
+const SHEET_ALIAS=[[/힙\s*어브덕션|어브덕션/,'아웃타이'],[/힙\s*어덕션|어덕션/,'이너타이'],[/랙풀|렉풀/,'렉풀'],[/파타나/,'파나타'],[/파나타\s*풀다운/,'파나타 렛풀다운'],[/^RDL$/i,'루마니안 데드리프트']];
+// 이름이 비슷해도 다른 동작인 표시 — 한쪽에만 있으면 같은 동작으로 묶지 않는다
+const MOVE_MARKS=[/한\s*발|한\s*다리|싱글|원레그/,/루마니안|RDL/i,/스티프/,/불가리안/,/와이드/,/인클라인/,/브릿지/,/레그컬/,/오버헤드/,/흉추/,/수퍼|슈퍼/,/밴드/,/관점/,/유지/];
+const BRANDS=/파나타|왓슨|해머|프라임|아틀란티스/;
+function sameKind(a,b){
+  if(!MOVE_MARKS.every(re=>re.test(a)===re.test(b))) return false;
+  const x=(a.match(BRANDS)||[])[0], y=(b.match(BRANDS)||[])[0];
+  return !(x&&y&&x!==y);
+}
+function jamo(x){
+  let o='';
+  for(const ch of x){ const c=ch.charCodeAt(0)-0xAC00;
+    if(c<0||c>11171){ o+=ch; continue; }
+    o+=String.fromCharCode(0x1100+Math.floor(c/588),0x1161+Math.floor(c%588/28)); if(c%28) o+=String.fromCharCode(0x11A7+c%28);
+  }
+  return o;
+}
+function editDist(a,b){
+  let p=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){ const q=[i];
+    for(let j=1;j<=b.length;j++) q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));
+    p=q; }
+  return p[b.length];
+}
+// 직접 만든·기본 동작에서 먼저 찾고, 없을 때만 시트에서 자동으로 만든 동작을 본다(기록 순서에 따라 결과가 바뀌지 않게)
 function findExercise(names){
-  const items=allItems();
-  const list=names.filter(Boolean);
-  names.filter(Boolean).forEach(nm=>SHEET_ALIAS.forEach(([re,to])=>{ if(re.test(nm)) list.push(nm.replace(re,to)); }));
-  for(const nm of list){ const t=items.find(x=>x.name===nm); if(t) return t; }
-  for(const nm of list){ const n=normName(nm); const t=items.find(x=>normName(x.name)===n); if(t) return t; }
+  const all=allItems(), auto=x=>x.mine&&x.cue===SHEET_AUTO_CUE;
+  return findIn(all.filter(x=>!auto(x)),names)||findIn(all.filter(auto),names);
+}
+function findIn(items,names){
+  const list=[], add=n=>{ if(n&&!list.includes(n)) list.push(n); };
+  const main=names[0]||'', alt=names[1]||'';
+  add(main);
+  SHEET_ALIAS.forEach(([re,to])=>{ if(re.test(main)) add(main.replace(re,to)); });
+  // 괄호 안은 설명일 때가 많아서, 다른 이름(별칭)일 때만 쓴다
+  SHEET_ALIAS.forEach(([re,to])=>{ if(re.test(alt)&&alt.length<=10) add(to); });
+  const standing=/스탠딩|서서/.test(main+' '+alt);
+  const taai=x=>/아웃타이|이너타이/.test(x);
+  // 시트에 '스탠딩'이라고 안 쓴 아웃타이·이너타이는 앉아서 하는 머신
+  const seatedOk=(nm,x)=>!taai(nm)||standing===/스탠딩|서서/.test(x.name);
+  for(const nm of list){ const t=items.find(x=>x.name===nm); if(t&&seatedOk(nm,t)) return t; }
+  for(const nm of list){ const n=normName(nm); const t=items.find(x=>normName(x.name)===n); if(t&&seatedOk(nm,t)) return t; }
+  const core=x=>normName(x).replace(/머신/g,'');
+  const machine=/머신/.test(main+' '+alt);
   for(const nm of list){
-    const n=normName(nm); if(n.length<3) continue;
-    // 부분 일치는 직접 추가한 동작을 먼저 본다(예: 내가 만든 '아웃타이 머신'이 기본 '아웃타이 · 스탠딩'보다 우선)
-    const hit=x=>normName(x.name).includes(n)||n.includes(normName(x.name));
-    const cands=items.filter(hit);
+    const n=core(nm); if(n.length<3) continue;
+    const cands=items.filter(x=>{ const k=core(x.name); return k.length>=3&&(k.includes(n)||n.includes(k))&&sameKind(nm,x.name)&&seatedOk(nm,x); });
     if(!cands.length) continue;
-    // 시트에 '스탠딩'이라고 안 쓰면 앉아서 하는 머신 쪽을 고른다(아웃타이·이너타이는 보통 머신)
-    const standing=list.some(x=>/스탠딩|서서/.test(x));
-    const seatedOk=x=>standing?/스탠딩|서서/.test(x.name):!/스탠딩|서서/.test(x.name);
-    const t=cands.find(x=>x.mine&&seatedOk(x))||cands.find(seatedOk);
-    if(t) return t;
-    if(!standing && cands.every(x=>/스탠딩|서서/.test(x.name))) return null; // 스탠딩 동작만 있으면 앉아서 하는 동작을 새로 만든다
-    return cands.find(x=>x.mine)||cands[0];
+    // 머신이라고 안 썼으면 머신이 아닌 쪽, 그다음 이름이 가장 가까운 쪽
+    const score=x=>(!machine&&/머신/.test(x.name)?100:0)+Math.abs(core(x.name).length-n.length)+(x.mine?0:.5);
+    return cands.sort((a,b)=>score(a)-score(b))[0];
+  }
+  // 오타: 자모 두 개 이하 차이면 같은 동작 (예: 레그캘 → 레그컬, 코팬하겐 → 코펜하겐)
+  for(const nm of list){
+    const n=jamo(core(nm)); if(core(nm).length<3) continue;
+    let best=null, bd=9;
+    items.forEach(x=>{
+      if(!seatedOk(nm,x)) return;
+      const k=jamo(core(x.name)), d=editDist(n,k);
+      if(d<=2&&d/Math.max(n.length,k.length)<=.3&&d<bd){ best=x; bd=d; }
+    });
+    if(best) return best;
   }
   return null;
 }
@@ -4028,14 +4084,20 @@ const SHEET_AUTO_CUE='(시트 기록에서 추가된 동작)';
 function applySheetWeights(rows){
   const from=syncCfg.from||SYNC_FROM_DEFAULT;
   const pts={}; // id -> [{...}]
+  const done={}; // id -> {날짜:{r,st}} 무게가 없어도 한 동작은 모두 센다
   let addedEx=false;
+  // '덤벨프레스 각'처럼 이름 뒤에 붙은 말은 떼어 낸다
+  userAdded.forEach(i=>{ if(i.cue===SHEET_AUTO_CUE&&/\s(각|각각|양손|한손|양쪽|한쪽)$/.test(i.name)){ i.name=i.name.replace(/\s+\S+$/,''); addedEx=true; } });
   // 예전 동기화 때 자동으로 만든 동작(오타 등)은 이번 시트 기록에 없으면 지운다
   const autoIds=userAdded.filter(i=>i.cue===SHEET_AUTO_CUE).map(i=>'u:'+i.uid);
   rows.forEach(r=>{
     const full=parseSheetDate(r.date);
     if(!full||full<from) return;
     const lite=/생리/.test(String(r.memo||''))&&/\d+\s*[~-]\s*\d+\s*%/.test(String(r.memo||''));
+    const strength=!r.type||String(r.type)==='운동';
+    if(/걷기|달리기|인터벌|클래스|요가|자전거/.test(String(r.name||''))) return;
     parseSheetMoves(r.detail).forEach(mv=>{
+      if(!mv.w&&!strength) return;
       let t=findExercise([mv.name,mv.alt]);
       if(!t){
         if(mv.name.length<2||mv.name.length>16||!/[가-힣]/.test(mv.name)||NOT_A_MOVE.test(mv.name)) return;
@@ -4051,6 +4113,8 @@ function applySheetWeights(rows){
         }
         if(!t) return;
       }
+      if(!(weights[t.id]||[]).some(h=>!h.s&&histKey(h)===full)) (done[t.id]=done[t.id]||{})[full]={r:mv.reps,st:mv.sets};
+      if(!mv.w) return;
       const p={d:full.slice(5),f:full,w:mv.w,s:1};
       if(mv.assist) p.a=1;
       if(lite) p.lite=1;
@@ -4085,8 +4149,14 @@ function applySheetWeights(rows){
     sortHist(arr);
     touched.push(id);
   });
+  sheetDone={};
+  Object.keys(done).forEach(id=>{ sheetDone[id]=Object.keys(done[id]).length; });
   autoIds.forEach(id=>{
-    if(pts[id]) return;
+    if(pts[id]||done[id]){
+      const t=userAdded.find(i=>'u:'+i.uid===id), g=t&&guessCat(t.name);
+      if(t&&t.cat==='glute'&&g!=='glute'){ t.cat=g; addedEx=true; } // 분류가 잘못 잡혔던 자동 추가 동작
+      return;
+    }
     if((weights[id]||[]).length) return; // 직접 기록한 점이 있으면 남긴다
     const i=userAdded.findIndex(x=>'u:'+x.uid===id);
     if(i>=0){ userAdded.splice(i,1); addedEx=true; }
@@ -4104,7 +4174,16 @@ function applySheetWeights(rows){
       overrides[id]=Object.assign({cat:base.cat,name:base.name,cue:base.cue},overrides[id]||{},{record:label});
     }
   });
-  return {count:touched.length,addedEx};
+  // 무게 없이 한 동작은 횟수를 '최근 기록'에 (직접 쓴 문구는 건드리지 않는다)
+  Object.keys(done).forEach(id=>{
+    if((weights[id]||[]).length) return;
+    const day=Object.keys(done[id]).sort().pop(), x=done[id][day], it=allItems().find(i=>i.id===id);
+    if(!it||(it.record&&!/\(\d{2}\/\d{2}\)$/.test(it.record))) return;
+    const label=((x.r?x.r+'회'+(x.st?' × '+x.st+'세트':''):'무게 미기록')+' ('+day.slice(5).replace('-','/')+')');
+    if(id.startsWith('u:')){ const t=userAdded.find(i=>'u:'+i.uid===id); if(t&&t.record!==label){ t.record=label; addedEx=true; } }
+    else { const base=BUILTIN.find(i=>'b:'+i.name===id)||{}; overrides[id]=Object.assign({cat:base.cat,name:base.name,cue:base.cue},overrides[id]||{},{record:label}); }
+  });
+  return {count:Object.keys(done).length,addedEx};
 }
 
 let syncing=false;
@@ -4118,7 +4197,7 @@ async function syncFromSheet(silent){
     const days=applySheetRows(j.rows);
     let wres={count:0,addedEx:false};
     try{ wres=applySheetWeights(j.rows); }catch(err){ console.warn('weight sync',err); }
-    syncCfg.last=new Date().toISOString(); syncCfg.count=j.rows.length; syncCfg.days=days; syncCfg.moves=wres.count;
+    syncCfg.last=new Date().toISOString(); syncCfg.count=j.rows.length; syncCfg.days=days; syncCfg.moves=wres.count; syncCfg.done=sheetDone;
     await saveCal(); await saveSync(); await saveWeights(); await saveOverrides();
     if(wres.addedEx){ await saveEx(); await saveCounts(); }
     renderCalendar(); renderAtlas();
@@ -4129,7 +4208,7 @@ async function syncFromSheet(silent){
 }
 function syncBoxHtml(){
   const t=syncCfg.last?new Date(syncCfg.last):null;
-  const when=t?`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')} · ${syncCfg.days||0}일 · 동작 무게 ${syncCfg.moves||0}개 반영`:'아직 동기화 안 함';
+  const when=t?`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')} · ${syncCfg.days||0}일 · 동작 ${syncCfg.moves||0}개 반영`:'아직 동기화 안 함';
   return `<div class="sync-box"><div class="label" style="margin-bottom:6px">Sheet Sync</div>
     <input id="syncUrl" type="url" placeholder="Apps Script 웹앱 주소 붙여넣기" value="${esc(syncCfg.url||'')}">
     <div class="sync-row"><button id="syncSave">주소 저장</button><button class="main" id="syncNow">지금 불러오기</button></div>
