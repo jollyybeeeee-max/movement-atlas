@@ -3703,6 +3703,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'28', d:'2026-12-23', body:'오타로 두 번 들어간 동작 합치기 — 코팬하겐 → 코펜하겐 플랭크, 와이드 스퀏 → 와이드 스쿼트 (기록·사진·루틴도 함께 이동)'},
   {v:'27', d:'2026-12-23', body:'시트 동작 이름을 더 똑똑하게 찾기 — 푸시업/푸쉬업, 힙스러스트/힙쓰러스트 같은 표기 차이와 가벼운 오타를 같은 동작으로\n한 다리 레그컬·루마니안 데드리프트처럼 다른 동작은 따로 분리\n무게를 안 적은 동작(푸쉬업, 힙프레스 등)도 도감 횟수와 최근 기록에 반영'},
   {v:'26', d:'2026-12-12', body:'시트 오타로 자동 생성된 동작(예: 레그캐)을 다음 동기화 때 자동 정리\n스탠딩 아웃타이만 있을 때 \'아웃타이 · 앉아서\'를 만들어 머신 기록을 따로 모음'},
   {v:'25', d:'2026-12-12', body:'시트 기록의 동작별 무게가 도감 중량 추이에 자동으로 반영 — 운동한 날짜로 점이 찍히고 최근 기록 문구도 바뀜\n어시스트 풀업은 보조 무게로 표시, 생리 중 낮춘 무게는 연한 점으로 구분\n중량 추이를 날짜순으로 정렬\n아웃타이·이너타이는 \'스탠딩\'이라고 적힌 기록만 스탠딩으로, 나머지는 앉아서 하는 머신 쪽으로 반영'},
@@ -4232,7 +4233,35 @@ document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==
 /* ---- init ---- */
 renderPickers();
 tryRoutine();
+/* 오타로 두 번 만들어진 동작 합치기 — 기록·횟수·사진·큐잉·루틴을 옮긴 뒤 오타 쪽을 지운다 */
+const TYPO_MERGE=[['코팬하겐 플랭크','코펜하겐 플랭크'],['와이드 스퀏','와이드 스쿼트']];
+async function mergeTypos(){
+  let n=0;
+  for(const [bad,good] of TYPO_MERGE){
+    const from=allItems().find(x=>x.mine&&x.name===bad), to=allItems().find(x=>x.name===good);
+    if(!from) continue;
+    n++;
+    savedRoutines.forEach(r=>(r.plan||[]).forEach(x=>{ if(x.name===bad) x.name=good; }));
+    const u=userAdded.findIndex(i=>'u:'+i.uid===from.id);
+    if(!to){ userAdded[u].name=good; if(overrides[from.id]) overrides[from.id].name=good; continue; }
+    const a=from.id,b=to.id;
+    const have=(weights[b]||[]).map(histKey);
+    const moved=(weights[a]||[]).filter(h=>!have.includes(histKey(h)));
+    if(moved.length) weights[b]=sortHist((weights[b]||[]).concat(moved));
+    if(counts[a]) counts[b]=(counts[b]||0)+counts[a];
+    if(photos[a]&&!photos[b]) photos[b]=photos[a];
+    const extra=(from.cue||'').trim(), addCue=extra&&!/^\(/.test(extra)&&!(to.cue||'').includes(extra);
+    if(addCue||(!to.record&&from.record)){
+      overrides[b]=Object.assign({cat:to.cat,name:to.name},overrides[b]||{},{cue:addCue?((to.cue||'')+'\n\n'+extra).trim():to.cue,record:to.record||from.record||''});
+    }
+    delete weights[a]; delete counts[a]; delete photos[a]; delete overrides[a];
+    userAdded.splice(u,1);
+  }
+  if(!n) return;
+  await saveWeights(); await saveCounts(); await savePhotos(); await saveOverrides(); await saveRoutines(); await saveEx();
+}
 Promise.all([loadEx(),loadLogs(),loadCal(),loadOverrides(),loadPhotos(),loadRoutines(),loadWeights(),loadCounts(),loadGoal(),loadStatus(),loadSync()])
+  .then(()=>mergeTypos().catch(e=>console.warn('merge',e)))
   .then(()=>{renderAtlas();renderCalendar();paintLede();syncFromSheet(true);});
 </script>
 </body>
