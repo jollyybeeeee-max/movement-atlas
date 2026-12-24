@@ -1683,7 +1683,7 @@ function markDone(id,day){ const a=appDone[id]=appDone[id]||[]; if(!a.includes(d
 function saveDone(){ return Store.set(DONE_KEY,JSON.stringify(appDone)); }
 function saveMarks(){ return Store.set(MARK_KEY,JSON.stringify(marks)); }
 function loadDone(){ return Store.get(DONE_KEY).then(v=>{appDone=v?JSON.parse(v):{};}).catch(()=>{appDone={};}); }
-function loadMarks(){ return Store.get(MARK_KEY).then(v=>{const o=v?JSON.parse(v):{};marks={hide:o.hide||{},drop:o.drop||[]};}).catch(()=>{marks={hide:{},drop:[]};}); }
+function loadMarks(){ return Store.get(MARK_KEY).then(v=>{const o=v?JSON.parse(v):{};marks={hide:o.hide||{},drop:o.drop||[],twin:o.twin||[]};}).catch(()=>{marks={hide:{},drop:[]};}); }
 // 같은 날 앱과 시트에 둘 다 있으면 한 번만 센다
 function doneCount(id){
   const s=sheetDone[id], a=appDone[id]||[];
@@ -2930,7 +2930,38 @@ function normalizeDay(rec){
   return acts.map((a,i)=>({act:a,min:'',dist:'',memo:i===0?(rec.memo||''):''}));
 }
 
-const likeInSheet=e=>dayEntries.some(x=>x!==e&&x.src==='sheet'&&x.act===e.act);
+const likeInSheet=e=>dayEntries.some(x=>x!==e&&x.src==='sheet'&&sameKindAct(x.act,e.act));
+// 워치가 자동으로 남기는 활동은 기본으로 끈다(뮤즈가 밤에 시트에 넣는다)
+const WATCH_ACTS=['cardio','run','pil','swim','hike'];
+// 앱에서 넣은 줄과 짝이 되는 워치 기록
+function watchTwin(e){
+  if(!(e.src==='sheet'&&e.base&&e.base.app&&!e.base.watch)) return null;
+  const c=dayEntries.filter(x=>x!==e&&x.src==='sheet'&&x.base&&!x.base.app&&sameKindAct(x.act,e.act));
+  return c.length===1?c[0]:c.find(x=>x.act===e.act&&x.base.watch)||null;
+}
+// 워치 줄(시간·칼로리)에 앱에서 적은 동작·느낌을 옮기고 앱에서 넣은 줄은 지운다
+let mergeSave=false;
+function mergeTwin(e){
+  const w=watchTwin(e); if(!w) return;
+  if(!confirm(`워치 기록과 하나로 합칠까요?\n시간과 칼로리는 워치 것(${w.base.min||'-'}분), 동작과 메모는 앱에서 적은 것을 써요.\n앱에서 넣은 줄은 시트의 '앱에서 지운 기록' 탭으로 옮겨요.`)) return;
+  const a=editedMemo(e.act,e.memo,e.base), b=editedMemo(w.act,w.memo,w.base), moves=a.moves.length?a.moves:b.moves;
+  w.memo=[String(w.base.memo||'').split('\n')[0]].concat(moves.map(m=>'· '+m),b.notes,a.notes.filter(n=>!b.notes.includes(n))).join('\n');
+  dayEntries.splice(dayEntries.indexOf(e),1);
+  mergeSave=true;
+  document.getElementById('daySave').click();
+}
+// 최근 일주일에 앱 기록과 워치 기록이 따로 들어온 날을 한 번 알려준다
+async function warnTwins(){
+  if(!canWrite()) return;
+  const seen=marks.twin||[], now=new Date(), days=[];
+  for(let i=0;i<7;i++){
+    const k=ymd(dayShift(now,-i)), list=normalizeDay(calData[k]).filter(e=>e.src==='sheet'&&e.base);
+    if(!seen.includes(k)&&list.some(a=>a.base.app&&!a.base.watch&&list.some(b=>!b.base.app&&sameKindAct(a.act,b.act)))) days.push(k);
+  }
+  if(!days.length) return;
+  marks.twin=seen.concat(days).slice(-30); await saveMarks();
+  toast(`${days[0].slice(5).replace('-','/')} 운동이 두 번 들어온 것 같아요 · 날짜를 눌러 합쳐주세요`);
+}
 function kcalHint(e){ const g=kcalGuess(e.act,e.min); return g?'약 '+g.mid:'비워도 돼요'; }
 function renderDayEntries(){
   const wrap=document.getElementById('dayEntries');
@@ -2953,7 +2984,8 @@ function renderDayEntries(){
         </div>
         <div class="eb-memo"><textarea data-f="memo" data-i="${i}" rows="1" placeholder="메모 · 예: 힙쓰러스트 40kg 12×3">${esc(e.memo||'')}</textarea></div>
         ${e.ov?`<button class="txt-btn eb-back" data-rv="${i}">시트 내용으로 되돌리기</button>`:''}
-        ${e.src!=='sheet'&&canAdd(dayKey)?`<label class="eb-send"><input type="checkbox" data-send="${i}"${e._send?' checked':''}>시트에도 추가</label>${likeInSheet(e)?`<div class="eb-note">시트에 이미 ${a.label} 기록이 있어요. 다른 운동일 때만 켜주세요.</div>`:''}`:''}
+        ${e.src!=='sheet'&&canAdd(dayKey)?`<label class="eb-send"><input type="checkbox" data-send="${i}"${e._send?' checked':''}>시트에도 추가</label>${likeInSheet(e)?`<div class="eb-note">시트에 이미 ${a.label} 기록이 있어요. 다른 운동일 때만 켜주세요.</div>`:WATCH_ACTS.includes(e.act)?'<div class="eb-note">워치를 찼으면 뮤즈가 넣어요. 안 찼을 때만 켜주세요.</div>':''}`:''}
+        ${watchTwin(e)?`<div class="eb-note">같은 운동의 워치 기록이 따로 있어요. 그대로 두면 칼로리와 횟수가 두 번 세어져요.</div><button class="txt-btn eb-back" data-merge="${i}">워치 기록과 합치기</button>`:''}
         ${e.dup&&!canAdd(dayKey)?'<div class="eb-note">시트에 같은 운동이 있어서 횟수는 한 번만 세요</div>':''}
       </div>`;
     }).join('');
@@ -2973,6 +3005,7 @@ function renderDayEntries(){
       paintDayTotal();
     });
   });
+  wrap.querySelectorAll('[data-merge]').forEach(b=>b.addEventListener('click',()=>mergeTwin(dayEntries[parseInt(b.dataset.merge,10)])));
   wrap.querySelectorAll('[data-send]').forEach(c=>c.addEventListener('change',()=>{ dayEntries[parseInt(c.dataset.send,10)]._send=c.checked; }));
   wrap.querySelectorAll('[data-rm]').forEach(b=>{
     b.addEventListener('click',()=>{
@@ -3042,7 +3075,7 @@ function openDay(key,sendRoutine){
       const blank=dayEntries.findIndex(x=>x.act===k&&!x.min&&!x.dist&&!x.memo&&!x.kcal);
       if(blank>=0){ dayEntries.splice(blank,1); renderDayEntries(); paintActRow(); return; }
     }
-    { const e={act:k,min:'',dist:'',memo:''}; dayEntries.push(e); e._send=canAdd(dayKey)&&!likeInSheet(e); }
+    { const e={act:k,min:'',dist:'',memo:''}; dayEntries.push(e); e._send=canAdd(dayKey)&&!likeInSheet(e)&&!WATCH_ACTS.includes(k); }
     renderDayEntries();paintActRow();
   }));
   paintActRow();
@@ -3083,7 +3116,8 @@ document.getElementById('daySave').addEventListener('click',async()=>{
   if(!changed&&!adds) return;
   const edits=clean.filter(e=>e.src==='sheet'&&dayOv.has(e)&&JSON.stringify(e.ov||0)!==dayOv.get(e));
   let sent=adds+queueEdits(dayKey,edits,e=>JSON.parse(dayOv.get(e))||{});
-  if(gone.length&&askSheetDelete(gone.length)) sent+=queueDeletes(dayKey,gone);
+  const merging=mergeSave; mergeSave=false;
+  if(gone.length&&(merging||askSheetDelete(gone.length))) sent+=queueDeletes(dayKey,gone);
   await sendAndSync(sent);           // 시트로 보내고, 도감 무게·횟수에도 바로 반영
 });
 // 앱에서 지운 시트 기록을 기억해 동기화 때 다시 넣지 않는다
@@ -3937,6 +3971,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'35', d:'2026-12-25', body:'워치 기록과 겹침 방지 — 앱에서 넣은 운동과 워치 기록이 따로 들어오면 알려주고, 날짜 창에서 한 번에 합치기 (시간·칼로리는 워치, 동작·메모는 앱)\n워치가 자동으로 남기는 걷기·러닝·요가·수영·등산은 ‘시트에도 추가’를 기본으로 끔\n시트 기록에 동작을 적을 때 줄 앞에 ·를 안 붙여도 동작으로 인식\n뮤즈가 앱에서 넣은 줄을 채우거나 이름을 바꿔도 앱에서 둘로 나뉘지 않음'},
   {v:'34', d:'2026-12-25', body:'몸 상태 필터를 다시 만듦 — 통증이면 부담이 큰 동작을 모두 빼고, 회복 중이면 무거운 동작만 빼고 나머지는 ‘가볍게’로 표시\n동작 바꾸기, 저장한 루틴, 직접 추가할 때도 같은 기준으로 알려주고 몸 상태 창에서 빠지는 동작을 미리 보여줌\n앱에서 추가한 운동과 루틴 완료를 시트에도 추가 — 같은 날 비슷한 기록이 있으면 먼저 확인, 칼로리는 직접 입력하거나 내 최근 기록으로 추정 (스크립트 새 버전 필요)\n하루에 같은 활동을 두 번 추가할 수 있음'},
   {v:'33', d:'2026-12-25', body:'앱에서 고친 시트 기록을 시트에도 반영 (설정 › 시트 연동에서 켜기) — 시간, 동작·세트·무게, 메모\n지울 때는 시트에서도 지울지 물어보고, 지운 줄은 시트의 ‘앱에서 지운 기록’ 탭에 보관\n인터넷이 끊겨 있으면 모아 두었다가 다음에 앱을 열 때 전송'},
   {v:'32', d:'2026-12-24', body:'앱에서 한 일이 항상 우선 — 시트에서 온 기록을 앱에서 고치거나 지워도 동기화 때 되돌아가지 않음 (날짜 창에서 시트 내용으로 되돌리기도 가능)\n도감에서 바꾼 이름·기록 문구, 지운 동작도 그대로 유지\n루틴 완료 기록이 날짜 칸에 보이고 사라지지 않음 — 체크한 동작만 기록, 시트와 겹치면 한 번만 셈\n운동 중 앱이 닫혀도 체크와 입력이 남음\n저장 실패·시트 오류를 화면에 표시, 삭제 전에 한 번 확인\n기구 이름을 안 적은 시티드로우·하이로우는 왓슨과 따로, PT 숙제는 헬스로 분류\n월말 달 이동, 오전 일지 날짜, 루틴 덮어쓰기, 백업 불러오기 오류 수정'},
@@ -4177,7 +4212,8 @@ function sheetEntry(r){
     memo+='\n'+lines.map(x=>'· '+x).join('\n');
   }
   const min=r.min?String(r.min):'';
-  return {act:sheetAct(r.name,r.part),min,dist:km,memo,src:'sheet',base:{name:String(r.name||''),min,dist:km,memo,raw:{name:String(r.name||''),detail,min}}};
+  return {act:sheetAct(r.name,r.part),min,dist:km,memo,src:'sheet',base:{name:String(r.name||''),min,dist:km,memo,raw:{name:String(r.name||''),detail,min},
+    app:/^앱에서 입력/.test(String(r.memo||'')),watch:/워치|Apple\s*Health|심박/i.test(String(r.memo||''))}};
 }
 const SYNC_FROM_DEFAULT='2026-11-27';
 const sameText=(a,b)=>String(a||'').trim()===String(b||'').trim();
@@ -4185,6 +4221,16 @@ const sameText=(a,b)=>String(a||'').trim()===String(b||'').trim();
 const sameBase=(a,b)=>['memo','min','dist'].every(f=>String(a[f]||'')===String(b[f]||''));
 const memoTail=x=>String(x.memo||'').split('\n').slice(1).join('\n');
 const nearBase=(a,b)=>a.name===b.name&&((a.min&&String(a.min)===String(b.min))||(memoTail(a)&&memoTail(a)===memoTail(b)));
+const LIFT=['gym','pt'];
+const sameKindAct=(a,b)=>a===b||(LIFT.includes(a)&&LIFT.includes(b));
+// 시트의 제목 줄·동작이 바뀌었으면 앱에서 고친 메모에도 옮긴다(내가 고친 동작과 느낌 글은 그대로)
+function rebaseMemo(memo,from,to){
+  if(sameText(from.memo,to.memo)) return memo;
+  const L=t=>String(t||'').split('\n').map(x=>x.trim()).filter(Boolean), mv=l=>/^·/.test(l);
+  const a=L(memo), f=L(from.memo), t=L(to.memo), head=a[0]===f[0];
+  const mine=a.filter(mv), kept=mine.join('\n')===f.filter(mv).join('\n')?t.filter(mv):mine;
+  return (head?[t[0]]:[]).concat(kept,a.filter((l,i)=>!mv(l)&&!(head&&i===0))).join('\n');
+}
 function applySheetRows(rows){
   // 11/27 이전 날짜는 건드리지 않는다(직접 입력한 기록과 중복 방지).
   // 11/27부터는 시트가 기준: 시트 기록을 매번 새로 반영(수정·추가 모두 따라감). 직접 입력한 기록은 유지.
@@ -4213,17 +4259,24 @@ function applySheetRows(rows){
       const one=pool.filter(p=>!taken.has(p)&&p.e.base.name===x.base.name);
       if(one.length===1){ taken.add(one[0]); hit.set(x,one[0]); }
     });
+    edited.forEach(x=>{   // 워치 동기화가 종목 이름까지 바꿔 채운 경우: 동작 내용이 같거나, 같은 종류가 하나뿐이면 같은 기록
+      if(hit.has(x))return;
+      const free=pool.filter(p=>!taken.has(p)&&sameKindAct(p.e.act,x.act));
+      const one=free.find(p=>memoTail(p.e.base)&&memoTail(p.e.base)===memoTail(x.base))||(free.length===1?free[0]:null);
+      if(one){ taken.add(one); hit.set(x,one); }
+    });
     hides.forEach(h=>{ const p=hit.get(h); if(p){ skip.add(p.r); h.base=p.e.base; h.act=p.e.act; } });
     const still=hides.filter(h=>hit.has(h));
     if(still.length) marks.hide[k]=still; else delete marks.hide[k];
     edited.forEach(x=>{
       const p=hit.get(x); if(!p)return;
       const ov={...x.ov};
+      if('memo' in ov) ov.memo=rebaseMemo(ov.memo,x.base,p.e.base);
       Object.keys(ov).forEach(f=>{ if(sameText(ov[f],p.e.base[f])) delete ov[f]; });
       if(!Object.keys(ov).length)return;
       Object.assign(p.e,ov,{ov});
       if('memo' in ov){
-        const moves=ov.memo.split('\n').filter(l=>/^·\s*\S/.test(l)).map(l=>l.replace(/^·\s*/,''));
+        const moves=editedMemo(x.act,ov.memo,p.e.base).moves;
         if(moves.length) detailOf.set(p.r,moves.join('\n'));
       }
     });
@@ -4524,6 +4577,12 @@ function splitMemo(e){
   });
   return {moves,notes};
 }
+// 시트 기록의 메모에서 제목 줄을 빼고 동작과 느낌 글을 나눈다
+function editedMemo(act,memo,base){
+  const head=String(base.memo||'').split('\n')[0].trim();
+  const body=String(memo||'').split('\n').filter(l=>{ const t=l.trim(); return t&&t!==head&&!(base.name&&t.startsWith(base.name+' · ')); });
+  return splitMemo({act,memo:body.join('\n')});
+}
 function partOf(act,moves){
   const cats=new Set();
   moves.forEach(m=>{ const n=(parseSheetMoves(m)[0]||{}).name||m, it=findAtlas(n)||findExercise([n,'']); cats.add(it?it.cat:guessCat(n)); });
@@ -4549,12 +4608,13 @@ function sheetRow(e){
   const km=parseFloat(e.dist)>0?[parseFloat(e.dist)+'km']:[];
   return {type:a[0],name:a[1],part:partOf(e.act,moves),detail:km.concat(moves).join(' / ')||'-',min:String(e.min||'').trim(),
     kcalLo:k>0?k:g?g.lo:'',kcalHi:k>0?k:g?g.hi:'',src:k>0?'직접 입력':g?'추정':'미입력',
-    memo:'앱에서 입력'+(g?' · 칼로리는 최근 기록 평균으로 추정':'')+(notes.length?'\n[앱] '+notes.join(' '):'')};
+    memo:'앱에서 입력'+(e._at?`(${e._at})`:'')+(g?' · 칼로리는 최근 기록 평균으로 추정':'')+(notes.length?'\n[앱] '+notes.join(' '):'')};
 }
 function queueAdd(day,e,force){
   if(!e.aid) e.aid='a'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
   dropAdd(e.aid);
-  writeCfg.queue.push({op:'add',day,aid:e.aid,row:sheetRow(e),notes:splitMemo(e).notes,same:(SHEET_ACT[e.act]||SHEET_ACT.etc)[3],force:!!force});
+  if(!e.at&&day===ymd(new Date())){ const n=new Date(); e.at=String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0'); }
+  writeCfg.queue.push({op:'add',day,aid:e.aid,row:sheetRow(Object.assign({},e,{_at:e.at})),notes:splitMemo(e).notes,same:(SHEET_ACT[e.act]||SHEET_ACT.etc)[3],force:!!force});
 }
 function dropAdd(aid){ writeCfg.queue=writeCfg.queue.filter(x=>x.aid!==aid); }
 async function postSheet(body){
@@ -4566,12 +4626,9 @@ function sheetPatch(e){
   const ov=e.ov||{}, b=e.base, set={};
   if('min' in ov&&String(ov.min).trim()) set.min=String(ov.min).trim();
   if('memo' in ov){
-    const lines=t=>String(t||'').split('\n').map(x=>x.trim()).filter(Boolean);
-    const isMove=l=>/^·\s*\S/.test(l), moves=t=>lines(t).filter(isMove).map(l=>l.replace(/^·\s*/,''));
-    const now=moves(ov.memo);
-    if(now.length&&now.join('\n')!==moves(b.memo).join('\n')) set.detail=now.join(' / ');
-    const head=lines(b.memo)[0]||'';
-    set.note=lines(ov.memo).filter(l=>!isMove(l)&&l!==head&&!(b.name&&l.startsWith(b.name+' · '))).join(' ');
+    const now=editedMemo(e.act,ov.memo,b), was=editedMemo(e.act,b.memo,b);
+    if(now.moves.length&&now.moves.join('\n')!==was.moves.join('\n')) set.detail=now.moves.join(' / ');
+    set.note=now.notes.join(' ');
   }
   if('dist' in ov&&String(ov.dist).trim()){
     const d=set.detail||b.raw.detail||'', km=String(ov.dist).trim()+'km';
@@ -4747,6 +4804,7 @@ async function syncFromSheet(silent){
     await saveCal(); await saveMarks(); await saveSync(); await saveWeights(); await saveOverrides();
     if(wres.addedEx){ await saveEx(); await saveCounts(); }
     renderCalendar(); renderAtlas();
+    if(silent) warnTwins();
     if(!silent) toast(days?'시트 기록 '+days+'일 · 동작 무게 '+wres.count+'개 반영':'반영할 기록 없음');
   }catch(e){
     const shrunk=e&&e.message==='shrunk';
