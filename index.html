@@ -2895,7 +2895,7 @@ function renderCalSummary(y,m){
 
 const ovDay=document.getElementById('ovDay');
 let dayEntries=[];   // [{act, min, dist, memo}]
-let dayOrig=[], dayHide=[], dayWas='';   // 열었을 때의 기록 · 이 날 지운 시트 기록
+let dayOrig=[], dayHide=[], dayWas='', dayOv=new Map();   // 열었을 때의 기록 · 이 날 지운 시트 기록
 
 // 활동별 입력 필드 구성
 const DIST_ACTS=['run'];
@@ -3000,6 +3000,7 @@ function openDay(key){
   dayOrig=dayEntries.slice();
   dayHide=(marks.hide[key]||[]).slice();
   dayWas=JSON.stringify([dayOrig.map(e=>e.ov||0),dayHide]);
+  dayOv=new Map(dayOrig.map(e=>[e,JSON.stringify(e.ov||0)]));
   const p=key.split('-');
   document.getElementById('dayTitle').textContent=`${parseInt(p[1])}월 ${parseInt(p[2])}일`;
   const row=document.getElementById('actRow');
@@ -3039,7 +3040,11 @@ document.getElementById('daySave').addEventListener('click',async()=>{
   ovDay.classList.remove('show');
   renderCalendar();
   toast('저장 완료');
-  if(changed) syncFromSheet(true);   // 도감 무게·횟수에도 바로 반영
+  if(!changed) return;
+  const edits=clean.filter(e=>e.src==='sheet'&&dayOv.has(e)&&JSON.stringify(e.ov||0)!==dayOv.get(e));
+  let sent=queueEdits(dayKey,edits,e=>JSON.parse(dayOv.get(e))||{});
+  if(gone.length&&askSheetDelete(gone.length)) sent+=queueDeletes(dayKey,gone);
+  await sendAndSync(sent);           // 시트로 보내고, 도감 무게·횟수에도 바로 반영
 });
 // 앱에서 지운 시트 기록을 기억해 동기화 때 다시 넣지 않는다
 async function hideSheetEntries(day,gone,rest){
@@ -3051,12 +3056,12 @@ document.getElementById('dayDelete').addEventListener('click',async()=>{
   if(!confirm('이 날 기록을 모두 삭제할까요?'))return;
   const gone=dayOrig.filter(e=>e.src==='sheet');
   await hideSheetEntries(dayKey,gone,marks.hide[dayKey]);
-  if(gone.length) setTimeout(()=>syncFromSheet(true),0);
   delete calData[dayKey];
   await saveCal();
   ovDay.classList.remove('show');
   renderCalendar();
   toast('기록 삭제');
+  if(gone.length) await sendAndSync(askSheetDelete(gone.length)?queueDeletes(dayKey,gone):0);
 });
 document.getElementById('prevM').addEventListener('click',()=>{calCursor.setDate(1);calCursor.setMonth(calCursor.getMonth()-1);renderCalendar();});
 document.getElementById('nextM').addEventListener('click',()=>{calCursor.setDate(1);calCursor.setMonth(calCursor.getMonth()+1);renderCalendar();});
@@ -3859,6 +3864,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'33', d:'2026-12-25', body:'앱에서 고친 시트 기록을 시트에도 반영 (설정 › 시트 연동에서 켜기) — 시간, 동작·세트·무게, 메모\n지울 때는 시트에서도 지울지 물어보고, 지운 줄은 시트의 ‘앱에서 지운 기록’ 탭에 보관\n인터넷이 끊겨 있으면 모아 두었다가 다음에 앱을 열 때 전송'},
   {v:'32', d:'2026-12-24', body:'앱에서 한 일이 항상 우선 — 시트에서 온 기록을 앱에서 고치거나 지워도 동기화 때 되돌아가지 않음 (날짜 창에서 시트 내용으로 되돌리기도 가능)\n도감에서 바꾼 이름·기록 문구, 지운 동작도 그대로 유지\n루틴 완료 기록이 날짜 칸에 보이고 사라지지 않음 — 체크한 동작만 기록, 시트와 겹치면 한 번만 셈\n운동 중 앱이 닫혀도 체크와 입력이 남음\n저장 실패·시트 오류를 화면에 표시, 삭제 전에 한 번 확인\n기구 이름을 안 적은 시티드로우·하이로우는 왓슨과 따로, PT 숙제는 헬스로 분류\n월말 달 이동, 오전 일지 날짜, 루틴 덮어쓰기, 백업 불러오기 오류 수정'},
   {v:'31', d:'2026-12-24', body:'암풀다운을 등과 삼두로 분리 — 시트에 (삼두)라고 적으면 삼두 암풀다운으로'},
   {v:'30', d:'2026-12-24', body:'덤벨 컬(이두)은 당기기, 삼두 푸쉬다운은 밀기로 자동 분류'},
@@ -3886,7 +3892,7 @@ function paintSettings(){
   const sv=document.getElementById('setSyncVal');
   if(sv){
     if(!syncCfg.url) sv.textContent='연동 안 함';
-    else if(syncCfg.err) sv.textContent='확인 필요';
+    else if(syncCfg.err||writeCfg.err) sv.textContent='확인 필요';
     else if(syncCfg.last){
       const t=new Date(syncCfg.last);
       sv.textContent=`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`;
@@ -3906,8 +3912,9 @@ document.getElementById('setImport').addEventListener('click',()=>{ovSettings.cl
 
 const ovSync=document.getElementById('ovSync');
 document.getElementById('setSync').addEventListener('click',()=>{
-  document.getElementById('syncBoxWrap').innerHTML=syncBoxHtml();
+  document.getElementById('syncBoxWrap').innerHTML=syncBoxHtml()+writeBoxHtml();
   wireSyncBox();
+  wireWriteBox();
   ovSettings.classList.remove('show');
   ovSync.classList.add('show');
 });
@@ -4096,9 +4103,10 @@ function sheetEntry(r){
     memo+='\n'+lines.map(x=>'· '+x).join('\n');
   }
   const min=r.min?String(r.min):'';
-  return {act:sheetAct(r.name,r.part),min,dist:km,memo,src:'sheet',base:{name:String(r.name||''),min,dist:km,memo}};
+  return {act:sheetAct(r.name,r.part),min,dist:km,memo,src:'sheet',base:{name:String(r.name||''),min,dist:km,memo,raw:{name:String(r.name||''),detail,min}}};
 }
 const SYNC_FROM_DEFAULT='2026-11-27';
+const sameText=(a,b)=>String(a||'').trim()===String(b||'').trim();
 // 앱에 기억해 둔 기록과 시트 행이 같은 것인지
 const sameBase=(a,b)=>['memo','min','dist'].every(f=>String(a[f]||'')===String(b[f]||''));
 const memoTail=x=>String(x.memo||'').split('\n').slice(1).join('\n');
@@ -4137,7 +4145,7 @@ function applySheetRows(rows){
     edited.forEach(x=>{
       const p=hit.get(x); if(!p)return;
       const ov={...x.ov};
-      Object.keys(ov).forEach(f=>{ if(String(ov[f]||'')===String(p.e.base[f]||'')) delete ov[f]; });
+      Object.keys(ov).forEach(f=>{ if(sameText(ov[f],p.e.base[f])) delete ov[f]; });
       if(!Object.keys(ov).length)return;
       Object.assign(p.e,ov,{ov});
       if('memo' in ov){
@@ -4401,11 +4409,161 @@ function applySheetWeights(rows,skip,detailOf){
   return {count:Object.keys(done).length,addedEx};
 }
 
+/* ---- 앱에서 고친 내용 → 시트 ----
+   설정에 보내기 주소와 비밀 키를 넣었을 때만 동작한다. 보내지 못하면 모아 두었다가 다음에 다시 보낸다.
+   앱에서 새로 추가한 기록은 보내지 않는다(시트에 따로 적은 것과 겹칠 수 있어서). */
+const WRITE_KEY='atlas_sheet_write_v1';   // 비밀 키가 들어 있어 백업 파일에는 넣지 않는다
+let writeCfg={url:'',key:'',queue:[],last:'',err:''};
+function loadWrite(){ return Store.get(WRITE_KEY).then(v=>{ if(v) writeCfg=Object.assign(writeCfg,JSON.parse(v)); }).catch(()=>{}); }
+function saveWrite(){ return Store.set(WRITE_KEY,JSON.stringify(writeCfg)); }
+const canWrite=()=>!!(writeCfg.url&&writeCfg.key);
+async function postSheet(body){
+  const res=await fetch(writeCfg.url,{method:'POST',body:JSON.stringify(Object.assign({key:writeCfg.key},body))});
+  return res.json();
+}
+// 고친 칸을 시트 칸으로 바꾼다: 시간 → 시간(분), '·' 줄 → 동작·세트·무게, 그 밖의 글 → 메모 끝의 [앱]
+function sheetPatch(e){
+  const ov=e.ov||{}, b=e.base, set={};
+  if('min' in ov&&String(ov.min).trim()) set.min=String(ov.min).trim();
+  if('memo' in ov){
+    const lines=t=>String(t||'').split('\n').map(x=>x.trim()).filter(Boolean);
+    const isMove=l=>/^·\s*\S/.test(l), moves=t=>lines(t).filter(isMove).map(l=>l.replace(/^·\s*/,''));
+    const now=moves(ov.memo);
+    if(now.length&&now.join('\n')!==moves(b.memo).join('\n')) set.detail=now.join(' / ');
+    const head=lines(b.memo)[0]||'';
+    set.note=lines(ov.memo).filter(l=>!isMove(l)&&l!==head&&!(b.name&&l.startsWith(b.name+' · '))).join(' ');
+  }
+  if('dist' in ov&&String(ov.dist).trim()){
+    const d=set.detail||b.raw.detail||'', km=String(ov.dist).trim()+'km';
+    set.detail=/[\d.]+\s*km/.test(d)?d.replace(/[\d.]+\s*km/,km):km+(d&&d!=='-'?' / '+d:'');
+  }
+  return set;
+}
+function unqueue(day,base){ writeCfg.queue=writeCfg.queue.filter(x=>!(x.day===day&&x.base.name===base.name&&sameBase(x.base,base))); }
+function queueItem(it){
+  unqueue(it.day,it.base);   // 아직 못 보낸 같은 기록이 있으면 새 내용으로 바꾼다
+  writeCfg.queue.push(it);
+}
+function queueEdits(day,list,before){
+  if(!canWrite()) return 0;
+  let n=0;
+  list.forEach(e=>{
+    if(!e.base||!e.base.raw) return;
+    const set=sheetPatch(e);
+    // 앱에서 쓴 메모를 지웠거나 시트 내용으로 되돌렸으면 시트의 [앱] 메모도 지운다
+    if(before&&'memo' in before(e)&&!('memo' in (e.ov||{}))) set.note='';
+    if(!Object.keys(set).length){ unqueue(day,e.base); return; }
+    queueItem({op:'edit',day,base:e.base,set}); n++;
+  });
+  return n;
+}
+function queueDeletes(day,list){
+  let n=0;
+  list.forEach(e=>{ if(e.base&&e.base.raw){ queueItem({op:'delete',day,base:e.base}); n++; } });
+  return n;
+}
+function askSheetDelete(n){
+  return canWrite()&&confirm(`시트에서도 ${n}건을 지울까요?\n지운 줄은 시트의 '앱에서 지운 기록' 탭에 남아요.\n취소하면 앱에서만 지워져요.`);
+}
+let flushing=null;
+function flushWrites(){ return flushing||(flushing=doFlush().catch(e=>{console.warn('write',e);return 0;}).finally(()=>{flushing=null;})); }
+async function doFlush(){
+  if(!canWrite()||!writeCfg.queue.length) return 0;
+  let n=0, cal=false;
+  writeCfg.err='';
+  while(writeCfg.queue.length){
+    const it=writeCfg.queue[0];
+    let j=null;
+    try{ j=await postSheet({op:it.op,day:it.day,row:it.base.raw,set:it.set}); }catch(e){}
+    const done=j&&(j.ok||(it.op==='delete'&&j.error==='gone'));
+    if(!done&&!(j&&j.error==='notfound')){   // 남겨 두고 다음에 다시
+      writeCfg.err=j&&j.error==='key'?'비밀 키가 맞지 않아요':navigator.onLine===false?'':'시트에 아직 못 보냈어요';
+      break;
+    }
+    writeCfg.queue=writeCfg.queue.filter(x=>x!==it);
+    if(!done){ writeCfg.err=`${it.day.slice(5).replace('-','/')} ${it.base.name} 기록을 시트에서 찾지 못했어요`; continue; }
+    n++;
+    if(it.op==='edit'&&j.row){
+      // 시트가 바뀌었으니 앱이 기억하는 '시트 원본'도 새 내용으로 맞춘다
+      const nb=sheetEntry(j.row).base, was=it.base;
+      writeCfg.queue.forEach(x=>{ if(x.day===it.day&&x.base.name===was.name&&sameBase(x.base,was)) x.base=nb; });
+      const list=normalizeDay(calData[it.day]), e=list.find(x=>x.src==='sheet'&&x.base&&x.base.name===was.name&&sameBase(x.base,was));
+      if(e){
+        e.base=nb;
+        const ov=Object.assign({},e.ov||{});
+        ['min','dist','memo'].forEach(f=>{ if(!(f in ov)) e[f]=nb[f]; else if(sameText(ov[f],nb[f])){ delete ov[f]; e[f]=nb[f]; } });
+        if(Object.keys(ov).length) e.ov=ov; else delete e.ov;
+        calData[it.day]=recFromEntries(list); cal=true;
+      }
+    }
+    writeCfg.last=new Date().toISOString();
+  }
+  if(cal){ await saveCal(); renderCalendar(); }
+  await saveWrite();
+  return n;
+}
+async function sendAndSync(queued){
+  if(canWrite()) await saveWrite();   // 되돌려서 보낼 것이 없어진 경우도 저장
+  if(queued){
+    const n=await flushWrites();
+    toast(n>=queued&&!writeCfg.queue.length&&!writeCfg.err?'시트에도 반영했어요':writeCfg.err&&!writeCfg.queue.length?'앱에만 저장했어요 · '+writeCfg.err:'앱에 저장했어요 · 시트에는 연결되면 보낼게요');
+  }
+  await syncFromSheet(true);
+}
+// 보내기를 켜기 전에 앱에서 고쳐 둔 기록
+function pendingEdits(){
+  const out=[];
+  Object.keys(calData).forEach(k=>normalizeDay(calData[k]).forEach(e=>{ if(e.src==='sheet'&&e.ov&&e.base&&e.base.raw&&Object.keys(sheetPatch(e)).length) out.push([k,e]); }));
+  return out;
+}
+function writeState(){
+  if(!canWrite()) return '꺼져 있어요. 주소와 비밀 키를 넣으면 앱에서 고친 기록이 시트에도 반영돼요.';
+  const t=writeCfg.last?new Date(writeCfg.last):null, q=writeCfg.queue.length;
+  return (writeCfg.err?'⚠ '+esc(writeCfg.err)+'<br>':'')+'켜져 있어요'+(q?` · 보낼 것 ${q}건`:'')+(t?` · 마지막 전송 ${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`:'')
+    +'<br>시간, 동작·세트·무게, 메모를 고치면 시트에 반영돼요. 앱에서 새로 추가한 기록은 보내지 않아요.';
+}
+function writeBoxHtml(){
+  return `<div class="sync-box"><div class="label" style="margin-bottom:6px">고친 내용 시트로 보내기</div>
+    <input id="wUrl" type="url" placeholder="보내기용 웹앱 주소 (/exec로 끝나요)" value="${esc(writeCfg.url)}">
+    <input id="wKey" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="비밀 키" value="${esc(writeCfg.key)}">
+    <div class="sync-row">${canWrite()?'<button id="wOff">끄기</button>':''}<button class="main" id="wSave">저장하고 연결 확인</button></div>
+    <div class="sync-meta" id="wState">${writeState()}</div></div>`;
+}
+function wireWriteBox(){
+  const redraw=()=>{ document.getElementById('syncBoxWrap').innerHTML=syncBoxHtml()+writeBoxHtml(); wireSyncBox(); wireWriteBox(); };
+  document.getElementById('wSave').addEventListener('click',async()=>{
+    const url=document.getElementById('wUrl').value.trim(), key=document.getElementById('wKey').value.trim();
+    if(!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)){ toast('주소가 /exec로 끝나는지 확인해주세요'); return; }
+    if(!key){ toast('비밀 키를 넣어주세요'); return; }
+    document.getElementById('wState').textContent='연결 확인 중…';
+    const was={url:writeCfg.url,key:writeCfg.key};
+    writeCfg.url=url; writeCfg.key=key;
+    let j=null; try{ j=await postSheet({op:'ping'}); }catch(e){}
+    if(!j||!j.ok){
+      Object.assign(writeCfg,was);
+      document.getElementById('wState').textContent=j&&j.error==='key'?'⚠ 비밀 키가 맞지 않아요':'⚠ 연결하지 못했어요. 배포할 때 액세스 권한을 ‘모든 사용자’로 했는지 확인해주세요';
+      return;
+    }
+    writeCfg.err=''; await saveWrite();
+    toast(`연결됐어요 · ${j.title}`);
+    const old=pendingEdits();
+    if(old.length&&confirm(`앱에서 이미 고쳐 둔 기록 ${old.length}건도 시트에 보낼까요?`)){
+      await sendAndSync(old.reduce((n,[k,e])=>n+queueEdits(k,[e]),0));
+    }
+    redraw();
+  });
+  const off=document.getElementById('wOff');
+  if(off) off.addEventListener('click',async()=>{
+    if(!confirm('시트로 보내기를 끌까요?')) return;
+    writeCfg={url:'',key:'',queue:[],last:'',err:''}; await saveWrite(); redraw(); toast('시트로 보내지 않아요');
+  });
+}
 let syncing=false;
 async function syncFromSheet(silent){
   if(!syncCfg.url){ if(!silent) toast('연동 주소를 먼저 넣어주세요'); return; }
   if(syncing) return; syncing=true;
   try{
+    await flushWrites();   // 앱에서 고친 것을 먼저 보내고 나서 읽는다
     const res=await fetch(syncCfg.url,{cache:'no-store'});
     const j=await res.json();
     if(!j||!Array.isArray(j.rows)) throw new Error(j&&j.error||'bad');
@@ -4524,7 +4682,7 @@ KEEP_OVS.forEach(id=>{
 });
 
 function loadAll(){
-  return Promise.all([loadEx(),loadLogs(),loadCal(),loadOverrides(),loadPhotos(),loadRoutines(),loadWeights(),loadCounts(),loadGoal(),loadStatus(),loadSync(),loadDone(),loadMarks()]);
+  return Promise.all([loadEx(),loadLogs(),loadCal(),loadOverrides(),loadPhotos(),loadRoutines(),loadWeights(),loadCounts(),loadGoal(),loadStatus(),loadSync(),loadDone(),loadMarks(),loadWrite()]);
 }
 loadAll()
   .then(()=>mergeTypos().catch(e=>console.warn('merge',e)))
