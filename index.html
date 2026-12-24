@@ -3705,6 +3705,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'31', d:'2026-12-24', body:'암풀다운을 등과 삼두로 분리 — 시트에 (삼두)라고 적으면 삼두 암풀다운으로'},
   {v:'30', d:'2026-12-24', body:'덤벨 컬(이두)은 당기기, 삼두 푸쉬다운은 밀기로 자동 분류'},
   {v:'29', d:'2026-12-23', body:'하이로우를 시티드로우 계열에서 분리 — 도감에서 서로 다른 동작으로 따로 보임'},
   {v:'28', d:'2026-12-23', body:'오타로 두 번 들어간 동작 합치기 — 코팬하겐 → 코펜하겐 플랭크, 와이드 스퀏 → 와이드 스쿼트 (기록·사진·루틴도 함께 이동)'},
@@ -4104,6 +4105,7 @@ function applySheetWeights(rows){
     if(/걷기|달리기|인터벌|클래스|요가|자전거/.test(String(r.name||''))) return;
     parseSheetMoves(r.detail).forEach(mv=>{
       if(!mv.w&&!strength) return;
+      if(/암\s*풀\s*다운/.test(mv.name)&&/삼두/.test(mv.name+mv.alt)) mv.name='삼두 암풀다운'; // 등(광배) 암풀다운과 따로
       let t=findExercise([mv.name,mv.alt]);
       if(!t){
         if(mv.name.length<2||mv.name.length>16||!/[가-힣]/.test(mv.name)||NOT_A_MOVE.test(mv.name)) return;
