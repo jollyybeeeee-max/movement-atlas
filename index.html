@@ -987,6 +987,12 @@
   .eb-name{
     flex:1;font-size:13.5px;font-weight:400;
   }
+  .eb-src{
+    font-family:'IBM Plex Mono',monospace;font-size:10px;
+    color:var(--bone-dim);letter-spacing:0.04em;
+  }
+  .eb-note{ font-size:11.5px;color:var(--bone-dim);margin-top:10px;line-height:1.6; }
+  .eb-back{ display:block;margin:6px 0 4px;font-size:11.5px;color:var(--ember-lt); }
   .eb-del{
     background:none;border:none;color:var(--bone-faint);
     font-family:'IBM Plex Mono',monospace;font-size:9px;
@@ -1633,6 +1639,9 @@ const BUILTIN=[
 
 /* ===== 저장 어댑터 =====
    Claude 환경에서는 window.storage, 일반 브라우저(호스팅)에서는 localStorage 사용 */
+const SAVE_FAIL='저장하지 못했어요 · 저장 공간을 확인해 주세요';
+let saveFailAt=0;
+function saveFailed(){ saveFailAt=Date.now(); try{ toast(SAVE_FAIL); }catch(e){} return false; }
 const Store={
   isNative: (typeof window!=='undefined' && window.storage && typeof window.storage.get==='function'),
   async get(key){
@@ -1645,9 +1654,9 @@ const Store={
   async set(key,value){
     if(this.isNative){
       try{ await window.storage.set(key,value,false); return true; }
-      catch(e){ return false; }
+      catch(e){ return saveFailed(); }
     }
-    try{ localStorage.setItem(key,value); return true; }catch(e){ return false; }
+    try{ localStorage.setItem(key,value); return true; }catch(e){ return saveFailed(); }
   }
 };
 
@@ -1658,8 +1667,23 @@ const PHOTO_KEY='atlas_photos_v1';
 const ROUTINE_KEY='saved_routines_v1';
 const WEIGHT_KEY='atlas_weights_v1';
 const COUNT_KEY='atlas_counts_v1';
+const DONE_KEY='atlas_done_v1';            // 앱에서 한 날짜 {동작id:[날짜]}
+const MARK_KEY='atlas_sheet_marks_v1';     // 앱에서 지운 시트 기록 · 지운 동작
+const DRAFT_KEY='atlas_session_draft_v1';  // 진행 중인 루틴
 let userAdded=[], sessionLogs=[], openState={}, activeFilter='all', currentView='calendar';
-let sheetDone={}; // 시트 기록으로 센 수행 일수
+let sheetDone={}; // 시트 기록으로 센 수행 날짜 {동작id:[날짜]}
+let appDone={}, marks={hide:{},drop:[]};
+function markDone(id,day){ const a=appDone[id]=appDone[id]||[]; if(!a.includes(day)) a.push(day); }
+function saveDone(){ return Store.set(DONE_KEY,JSON.stringify(appDone)); }
+function saveMarks(){ return Store.set(MARK_KEY,JSON.stringify(marks)); }
+function loadDone(){ return Store.get(DONE_KEY).then(v=>{appDone=v?JSON.parse(v):{};}).catch(()=>{appDone={};}); }
+function loadMarks(){ return Store.get(MARK_KEY).then(v=>{const o=v?JSON.parse(v):{};marks={hide:o.hide||{},drop:o.drop||[]};}).catch(()=>{marks={hide:{},drop:[]};}); }
+// 같은 날 앱과 시트에 둘 다 있으면 한 번만 센다
+function doneCount(id){
+  const s=sheetDone[id], a=appDone[id]||[];
+  const n=Array.isArray(s)?new Set(a.concat(s)).size:(s||0)+a.length;
+  return (counts[id]||0)+n;
+}
 let overrides={}, hidden=[], photos={}, savedRoutines=[], weights={}, counts={};
 
 function idOf(item,isUser){return (isUser?'u:':'b:')+(isUser?item.uid:item.name);}
@@ -1669,12 +1693,12 @@ function allItems(){
   BUILTIN.forEach(i=>{
     const id='b:'+i.name;
     if(hidden.includes(id))return;
-    out.push({...i,...(overrides[id]||{}),id,photo:photos[id]||null,hist:weights[id]||[],count:(counts[id]||0)+(sheetDone[id]||0)});
+    out.push({...i,...(overrides[id]||{}),id,photo:photos[id]||null,hist:weights[id]||[],count:doneCount(id)});
   });
   userAdded.forEach(i=>{
     const id='u:'+i.uid;
     if(hidden.includes(id))return;
-    out.push({...i,...(overrides[id]||{}),id,mine:true,photo:photos[id]||null,hist:weights[id]||[],count:(counts[id]||0)+(sheetDone[id]||0)});
+    out.push({...i,...(overrides[id]||{}),id,mine:true,photo:photos[id]||null,hist:weights[id]||[],count:doneCount(id)});
   });
   return out;
 }
@@ -1695,7 +1719,7 @@ function glyph(color,region){
 }
 
 function catOf(k){return CATS.find(c=>c.key===k)||CATS[0];}
-function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML.replace(/"/g,'&quot;');}
 
 /* ---- atlas ---- */
 function renderFilters(){
@@ -2011,14 +2035,21 @@ document.getElementById('edSave').addEventListener('click',async()=>{
     record:document.getElementById('edRec').value.trim()
   };
   const id=editing.id;
+  // 직접 쓴 기록 문구는 그 뒤에 한 운동이 있을 때만 시트가 바꾼다
+  if(patch.record!==(editing.record||'')) patch.recAt=ymd(new Date());
+  // 이름을 바꿔도 시트의 예전 이름과 저장한 루틴이 이 동작을 계속 찾게 한다
+  if(name!==editing.name){
+    patch.aka=[...new Set([...(editing.aka||[]),editing.name])].filter(n=>n!==name);
+    await renameInRoutines(editing.name,name);
+  }
 
   if(id.startsWith('u:')){
     const target=userAdded.find(i=>'u:'+i.uid===id);
-    if(target)Object.assign(target,patch);
+    if(target)Object.assign(target,patch,{own:true});
     await saveEx();
     if(overrides[id]){delete overrides[id];await saveOverrides();}
   }else{
-    overrides[id]=patch;
+    overrides[id]=Object.assign({},overrides[id]||{},patch);
     await saveOverrides();
   }
 
@@ -2037,6 +2068,7 @@ document.getElementById('edSave').addEventListener('click',async()=>{
     else weights[id].push({d:today,f:full,w:wv});
     sortHist(weights[id]);
     await saveWeights();
+    markDone(id,full); await saveDone();
   }
 
   ovEdit.classList.remove('show');
@@ -2046,7 +2078,11 @@ document.getElementById('edSave').addEventListener('click',async()=>{
 
 document.getElementById('edDelete').addEventListener('click',async()=>{
   if(!editing)return;
+  if(!confirm(`'${editing.name}' 동작을 도감에서 삭제할까요?`))return;
   const id=editing.id;
+  // 지운 동작은 시트 기록에 있어도 다시 만들지 않는다
+  [editing.name,...(editing.aka||[])].map(normName).forEach(n=>{ if(n&&!marks.drop.includes(n)) marks.drop.push(n); });
+  await saveMarks();
   if(id.startsWith('u:')){
     userAdded=userAdded.filter(i=>'u:'+i.uid!==id);
     await saveEx();
@@ -2059,6 +2095,13 @@ document.getElementById('edDelete').addEventListener('click',async()=>{
   renderAtlas();
   toast('삭제됨');
 });
+async function renameInRoutines(a,b){
+  let n=0;
+  const fix=x=>{ if(x.name===a){ x.name=b; n++; } };
+  savedRoutines.forEach(r=>(r.plan||[]).forEach(fix));
+  if(n) await saveRoutines();
+  if(lastPlan){ lastPlan.plan.forEach(fix); paintPlan(); }
+}
 function saveEx(){
   return Store.set(EX_KEY,JSON.stringify(userAdded))
     .catch(()=>toast('저장 실패'));
@@ -2133,7 +2176,7 @@ function renderLogs(){
   document.getElementById('addLog').addEventListener('click',()=>{
     editingLogIdx=null;
     document.getElementById('logSheetTitle').textContent='운동 일지';
-    document.getElementById('inDate').value=new Date().toISOString().slice(0,10);
+    document.getElementById('inDate').value=ymd(new Date());
     document.getElementById('inLog').value='';
     document.getElementById('ovLog').classList.add('show');
   });
@@ -2149,6 +2192,7 @@ function renderLogs(){
 
   w.querySelectorAll('[data-logdel]').forEach(b=>b.addEventListener('click',async()=>{
     const i=parseInt(b.dataset.logdel,10);
+    if(!confirm('이 일지를 삭제할까요?'))return;
     sessionLogs.splice(i,1);
     await saveLogs();
     renderLogs();
@@ -2311,7 +2355,7 @@ document.getElementById('dtSave').addEventListener('click',async()=>{
 document.getElementById('logSave').addEventListener('click',async()=>{
   const t=document.getElementById('inLog').value.trim();
   if(!t){toast('내용을 입력해주세요');return;}
-  const date=document.getElementById('inDate').value||new Date().toISOString().slice(0,10);
+  const date=document.getElementById('inDate').value||ymd(new Date());
 
   const isEdit = editingLogIdx!==null;
   if(isEdit){
@@ -2332,7 +2376,14 @@ document.getElementById('logSave').addEventListener('click',async()=>{
   }
 });
 
-function toast(m){toastEl.textContent=m;toastEl.classList.add('show');setTimeout(()=>toastEl.classList.remove('show'),1800);}
+let toastT=null;
+function toast(m){
+  const failed=Date.now()-saveFailAt<2000;   // 저장에 실패했으면 '저장 완료' 문구로 덮지 않는다
+  toastEl.textContent=failed?SAVE_FAIL:m;
+  toastEl.classList.add('show');
+  clearTimeout(toastT);
+  toastT=setTimeout(()=>toastEl.classList.remove('show'),failed?4200:1800);
+}
 
 /* ---- routine ---- */
 const DURS=[10,20,30,45,60,75,90];
@@ -2343,6 +2394,7 @@ function renderPickers(){
   const pr=document.getElementById('partRow');
   pr.innerHTML=PARTS.map(p=>`<button class="pick" data-p="${p.key}">${p.label}</button>`).join('');
   pr.querySelectorAll('.pick').forEach(b=>b.addEventListener('click',()=>{
+    if(!okToReplace())return;
     const k=b.dataset.p;
     selParts=selParts.includes(k)?selParts.filter(x=>x!==k):selParts.concat(k);
     b.classList.toggle('active',selParts.includes(k));
@@ -2351,16 +2403,40 @@ function renderPickers(){
   const dr=document.getElementById('durRow');
   dr.innerHTML=DURS.map(d=>`<button class="pick" data-d="${d}">${d}분</button>`).join('');
   dr.querySelectorAll('.pick').forEach(b=>b.addEventListener('click',()=>{
+    if(!okToReplace())return;
     selDur=parseInt(b.dataset.d,10);
     dr.querySelectorAll('.pick').forEach(x=>x.classList.toggle('active',x===b));
     tryRoutine();
   }));
+}
+/* 진행 중인 루틴 지키기 — 앱이 새로 열려도 체크·입력이 남는다 */
+function planTouched(){ return !!(lastPlan&&lastPlan.plan.some(p=>p.done||p.logged||p.logW||p.logR||p.logS)); }
+function okToReplace(){ return !planTouched()||confirm('진행 중인 루틴의 체크와 입력이 사라져요. 계속할까요?'); }
+function saveDraft(){
+  if(!lastPlan) return Store.set(DRAFT_KEY,'');
+  const plan=lastPlan.plan.map(({photo,hist,...x})=>x);
+  return Store.set(DRAFT_KEY,JSON.stringify({at:Date.now(),sessionIdx,editingRoutineIdx,parts:selParts,dur:selDur,plan:{...lastPlan,plan}}));
+}
+async function restoreDraft(){
+  const v=await Store.get(DRAFT_KEY);
+  if(!v||lastPlan) return;
+  const d=JSON.parse(v);
+  if(!d.plan||!Array.isArray(d.plan.plan)||Date.now()-d.at>12*3600*1000){ await Store.set(DRAFT_KEY,''); return; }
+  const idx=i=>(i!==null&&i!==undefined&&savedRoutines[i]&&savedRoutines[i].name===d.plan.name)?i:null;
+  lastPlan=d.plan; sessionIdx=idx(d.sessionIdx); editingRoutineIdx=idx(d.editingRoutineIdx);
+  selParts=d.parts||[]; selDur=d.dur||null;
+  document.querySelectorAll('#partRow .pick').forEach(b=>b.classList.toggle('active',selParts.includes(b.dataset.p)));
+  document.querySelectorAll('#durRow .pick').forEach(b=>b.classList.toggle('active',parseInt(b.dataset.d,10)===selDur));
+  const hint=document.getElementById('routineHint'); if(hint) hint.style.display='none';
+  paintPlan();
+  if(planTouched()) toast('하던 루틴이 남아 있어요 · 루틴 짜기에서 이어서 하세요');
 }
 function tryRoutine(){
   const out=document.getElementById('routineOut');
   const hint=document.getElementById('routineHint');
   if(!selParts.length||!selDur){
     out.innerHTML='';
+    if(lastPlan){ lastPlan=null; sessionIdx=null; editingRoutineIdx=null; saveDraft(); }
     if(hint) hint.style.display='block';
     return;
   }
@@ -2471,6 +2547,7 @@ function renderRoutine(parts,minutes){
 
 function paintPlan(){
   if(!lastPlan)return;
+  saveDraft();
   const {parts,minutes,plan,caution}=lastPlan;
   const label=parts.map(k=>(PARTS.find(p=>p.key===k)||{}).label).filter(Boolean).join(' + ');
   const out=document.getElementById('routineOut');
@@ -2555,6 +2632,7 @@ function paintPlan(){
       lastPlan.plan[i].logged=false;
       const btn=out.querySelector(`[data-save="${i}"]`);
       if(btn){ btn.classList.remove('saved'); btn.textContent='기록'; }
+      saveDraft();
     });
   });
   out.querySelectorAll('[data-save]').forEach(b=>{
@@ -2589,31 +2667,32 @@ function paintPlan(){
       paintPlan();
     });
   });
-  document.getElementById('doneRoutineBtn').addEventListener('click',async()=>{
-    // 수행한 동작마다 횟수 +1
-    const mine=allItems();
-    plan.forEach(p=>{
-      let hit=mine.find(x=>x.name===p.name);
-      if(!hit){ const n=normName(p.name); hit=mine.find(x=>normName(x.name)===n); }
-      if(hit) counts[hit.id]=(counts[hit.id]||0)+1;
-    });
-    await saveCounts();
-
+  const doneBtn=document.getElementById('doneRoutineBtn');
+  doneBtn.addEventListener('click',async()=>{
+    if(doneBtn.disabled)return; doneBtn.disabled=true;
+    const has=p=>!!(p.logW||p.logR||p.logS);
+    // 체크했거나 값을 넣은 동작만 기록. 하나도 표시하지 않았으면 모두 한 것으로 본다
+    const marked=plan.filter(p=>p.done||has(p));
+    const did=marked.length?marked:plan;
     const key=ymd(new Date());
-    const rec=calData[key]||{acts:[],memo:''};
-    if(!rec.acts.includes('gym')) rec.acts.push('gym');
+    for(const p of did){
+      if(has(p)&&!p.logged){ await logToAtlas(p.name,p.logW,p.logR,p.logS,p.role); continue; }
+      const hit=findAtlas(p.name);
+      if(hit) markDone(hit.id,key);
+    }
+    await saveDone();
+
     const title=(lastPlan.name||label||'운동');
-    const detail=plan.map(p=>{
+    const detail=did.map(p=>{
       const bits=[];
       if(p.logW) bits.push(`${p.logW}kg`);
       if(p.logR) bits.push(`${p.logR}회`);
       let extra=bits.join(' ');
       if(p.logS) extra=(extra?extra+' × ':'')+`${p.logS}세트`;
-      return p.name+(extra?` ${extra}`:'');
+      return '· '+p.name+(extra?` ${extra}`:'');
     }).join('\n');
-    const line=`${title} (${estimateMinutes(plan)}분)\n${detail}`;
-    rec.memo=rec.memo?rec.memo+'\n'+line:line;
-    calData[key]=rec;
+    calData[key]=recFromEntries(normalizeDay(calData[key]).concat(
+      {act:'gym',min:'',dist:'',memo:`${title} (약 ${estimateMinutes(did)}분)\n${detail}`,src:'routine'}));
     await saveCal();
     renderCalendar();
     renderAtlas();
@@ -2621,20 +2700,21 @@ function paintPlan(){
     // 세션 종료 후 처음 상태로
     lastPlan=null; sessionIdx=null; editingRoutineIdx=null;
     selParts=[]; selDur=null;
+    await saveDraft();
     document.querySelectorAll('#partRow .pick, #durRow .pick').forEach(b=>b.classList.remove('active'));
     tryRoutine();
     window.scrollTo({top:0,behavior:'smooth'});
-    toast('완료! 오늘 기록에 저장했어요');
+    toast(did.length<plan.length?`완료! ${plan.length}개 중 ${did.length}개를 기록했어요`:'완료! 오늘 기록에 저장했어요');
   });
   document.getElementById('saveAsBtn').addEventListener('click',()=>{
-    saveAsMode=true;
+    saveAsMode=true; renamingIdx=null;
     document.getElementById('srName').value=(lastPlan.name?lastPlan.name+' 사본':`${label||'내 루틴'} ${estimateMinutes(plan)}분`);
     document.getElementById('srCopyWrap').style.display='none';
     document.getElementById('srTitle').textContent='다른 이름으로 저장';
     document.getElementById('ovSaveRoutine').classList.add('show');
   });
   document.getElementById('saveRoutineBtn').addEventListener('click',()=>{
-    saveAsMode=false;
+    saveAsMode=false; renamingIdx=null;
     document.getElementById('srTitle').textContent='루틴 저장';
     if(sessionIdx!==null && editingRoutineIdx===null) editingRoutineIdx=sessionIdx;
     const existing=(editingRoutineIdx!==null)?savedRoutines[editingRoutineIdx]:null;
@@ -2645,7 +2725,7 @@ function paintPlan(){
 }
 
 /* ---- 백업 내보내기 / 불러오기 ---- */
-const backupKeys=()=>[EX_KEY,LOG_KEY,CAL_KEY,OVR_KEY,PHOTO_KEY,ROUTINE_KEY,WEIGHT_KEY,COUNT_KEY,GOAL_KEY,STATUS_KEY];
+const backupKeys=()=>[EX_KEY,LOG_KEY,CAL_KEY,OVR_KEY,PHOTO_KEY,ROUTINE_KEY,WEIGHT_KEY,COUNT_KEY,GOAL_KEY,STATUS_KEY,DONE_KEY,MARK_KEY,SYNC_KEY];
 
 document.getElementById('btnExport').addEventListener('click',async()=>{
   const bundle={app:'movement-atlas',version:1,exportedAt:new Date().toISOString(),data:{}};
@@ -2677,12 +2757,27 @@ document.getElementById('importFile').addEventListener('change',e=>{
     try{
       const bundle=JSON.parse(rd.result);
       if(!bundle||!bundle.data) throw new Error('형식이 맞지 않아요');
-      for(const k of Object.keys(bundle.data)){
-        if(backupKeys().includes(k)) await Store.set(k,bundle.data[k]);
+      const keys=Object.keys(bundle.data).filter(k=>backupKeys().includes(k));
+      if(!keys.length) throw new Error('기록이 없는 파일');
+      // 덮어쓰기 전에 내용이 온전한지 먼저 확인
+      keys.forEach(k=>{ if(k===GOAL_KEY)return; const o=JSON.parse(bundle.data[k]); if(!o||typeof o!=='object') throw new Error('깨진 파일'); });
+      const at=bundle.exportedAt?ymd(new Date(bundle.exportedAt)):'';
+      if(!confirm(`지금 기록을 ${at?at+' ':''}백업으로 바꿀까요?\n백업한 뒤에 적은 기록은 사라져요.`)){ e.target.value=''; return; }
+      const before={};
+      for(const k of keys) before[k]=await Store.get(k);
+      for(const k of keys){
+        if(!await Store.set(k,bundle.data[k])){
+          for(const b of keys) if(before[b]!==null) await Store.set(b,before[b]);
+          throw new Error('저장 공간 부족');
+        }
       }
-      await Promise.all([loadEx(),loadLogs(),loadCal(),loadOverrides(),loadPhotos(),loadRoutines(),loadWeights(),loadCounts(),loadGoal(),loadStatus()]);
+      sessionIdx=null; editingRoutineIdx=null; renamingIdx=null;
+      await loadAll();
+      await repairOld();
       renderAtlas();renderCalendar();paintLede();
+      if(lastPlan) paintPlan();
       toast('백업을 불러왔어요');
+      syncFromSheet(true);
     }catch(err){
       toast('불러오기 실패 — 파일을 확인해주세요');
     }
@@ -2776,6 +2871,7 @@ function renderCalSummary(y,m){
     if(acts.length)total++;
     acts.forEach(a=>counts[a]=(counts[a]||0)+1);
     (rec.entries||[]).forEach(e=>{
+      if(e.dup) return;
       const mn=parseFloat(e.min)||0, dt=parseFloat(e.dist)||0;
       if(mn) mins[e.act]=(mins[e.act]||0)+mn;
       if(dt) dists[e.act]=(dists[e.act]||0)+dt;
@@ -2799,6 +2895,7 @@ function renderCalSummary(y,m){
 
 const ovDay=document.getElementById('ovDay');
 let dayEntries=[];   // [{act, min, dist, memo}]
+let dayOrig=[], dayHide=[], dayWas='';   // 열었을 때의 기록 · 이 날 지운 시트 기록
 
 // 활동별 입력 필드 구성
 const DIST_ACTS=['run'];
@@ -2823,6 +2920,7 @@ function renderDayEntries(){
         <div class="entry-block-top">
           <span class="eb-dot" style="background:${a.color}"></span>
           <span class="eb-name">${a.label}</span>
+          ${e.src==='sheet'?`<span class="eb-src">${e.ov?'시트 · 수정함':'시트'}</span>`:e.src==='routine'?'<span class="eb-src">앱 루틴</span>':''}
           <button class="eb-del" data-rm="${i}">삭제</button>
         </div>
         <div class="eb-fields">
@@ -2830,9 +2928,12 @@ function renderDayEntries(){
           ${needsDistance(e.act)?`<div class="fld"><label>거리 (km)</label><input type="number" inputmode="decimal" step="0.1" data-f="dist" data-i="${i}" value="${e.dist||''}" placeholder="0"></div>`:''}
         </div>
         <div class="eb-memo"><textarea data-f="memo" data-i="${i}" rows="1" placeholder="메모 · 예: 힙쓰러스트 40kg 12×3">${esc(e.memo||'')}</textarea></div>
+        ${e.ov?`<button class="txt-btn eb-back" data-rv="${i}">시트 내용으로 되돌리기</button>`:''}
+        ${e.dup?'<div class="eb-note">시트에 같은 운동이 있어서 횟수는 한 번만 세요</div>':''}
       </div>`;
     }).join('');
   }
+  if(dayHide.length) wrap.innerHTML+=`<button class="txt-btn eb-back" id="dayUnhide">지운 시트 기록 ${dayHide.length}개 되살리기</button>`;
 
   const autoGrow=el=>{ el.style.height='0px'; el.style.height=(el.scrollHeight+2)+'px'; };
   const growAll=()=>wrap.querySelectorAll('textarea[data-f]').forEach(autoGrow);
@@ -2852,14 +2953,32 @@ function renderDayEntries(){
       renderDayEntries();paintActRow();
     });
   });
+  wrap.querySelectorAll('[data-rv]').forEach(b=>{
+    b.addEventListener('click',()=>{
+      const e=dayEntries[parseInt(b.dataset.rv,10)];
+      Object.assign(e,{min:e.base.min,dist:e.base.dist,memo:e.base.memo});
+      delete e.ov;
+      renderDayEntries();
+    });
+  });
+  const uh=document.getElementById('dayUnhide');
+  if(uh) uh.addEventListener('click',()=>{
+    dayHide.forEach(h=>{
+      const e={act:h.act,min:h.base.min,dist:h.base.dist,memo:h.base.memo,src:'sheet',base:h.base};
+      dayEntries.push(e); dayOrig.push(e);
+    });
+    dayHide=[];
+    renderDayEntries();paintActRow();
+  });
   paintDayTotal();
 }
 
 function paintDayTotal(){
-  const min=dayEntries.reduce((a,e)=>a+(parseFloat(e.min)||0),0);
-  const km=dayEntries.reduce((a,e)=>a+(parseFloat(e.dist)||0),0);
+  const list=dayEntries.filter(e=>!e.dup);
+  const min=list.reduce((a,e)=>a+(parseFloat(e.min)||0),0);
+  const km=list.reduce((a,e)=>a+(parseFloat(e.dist)||0),0);
   const bits=[];
-  if(dayEntries.length) bits.push(dayEntries.length+'개 활동');
+  if(list.length) bits.push(list.length+'개 활동');
   if(min) bits.push(min+'분');
   if(km) bits.push(km.toFixed(1)+'km');
   document.getElementById('dayTotal').textContent=bits.join(' · ');
@@ -2875,6 +2994,12 @@ function paintActRow(){
 function openDay(key){
   dayKey=key;
   dayEntries=normalizeDay(calData[key]);
+  dayEntries.forEach(e=>{
+    if(e.src==='sheet'&&!e.base) e.base={name:String(e.memo||'').split(' · ')[0],min:e.min||'',dist:e.dist||'',memo:e.memo||''};
+  });
+  dayOrig=dayEntries.slice();
+  dayHide=(marks.hide[key]||[]).slice();
+  dayWas=JSON.stringify([dayOrig.map(e=>e.ov||0),dayHide]);
   const p=key.split('-');
   document.getElementById('dayTitle').textContent=`${parseInt(p[1])}월 ${parseInt(p[2])}일`;
   const row=document.getElementById('actRow');
@@ -2882,7 +3007,11 @@ function openDay(key){
   row.querySelectorAll('.pick').forEach(b=>b.addEventListener('click',()=>{
     const k=b.dataset.a;
     const i=dayEntries.findIndex(e=>e.act===k);
-    if(i>=0) dayEntries.splice(i,1);
+    if(i>=0){
+      const x=dayEntries[i];
+      if(x.min||x.dist||x.memo){ toast('기록이 있어요 · 지우려면 아래 삭제를 눌러주세요'); return; }
+      dayEntries.splice(i,1);
+    }
     else dayEntries.push({act:k,min:'',dist:'',memo:''});
     renderDayEntries();paintActRow();
   }));
@@ -2895,28 +3024,42 @@ ovDay.addEventListener('click',e=>{if(e.target===ovDay)ovDay.classList.remove('s
 document.getElementById('dayCancel').addEventListener('click',()=>ovDay.classList.remove('show'));
 document.getElementById('daySave').addEventListener('click',async()=>{
   const clean=dayEntries.filter(e=>e.act);
-  if(!clean.length){ delete calData[dayKey]; }
-  else{
-    calData[dayKey]={
-      acts:clean.map(e=>e.act),
-      entries:clean,
-      memo:clean.filter(e=>e.memo).map(e=>actOf(e.act).label+': '+e.memo).join('\n')
-    };
-  }
+  // 시트에서 온 기록을 고쳤으면 고친 칸을 기억해 두고, 동기화해도 앱 내용을 유지한다
+  clean.forEach(e=>{
+    if(e.src!=='sheet')return;
+    const ov={};
+    ['min','dist','memo'].forEach(f=>{ if(String(e[f]||'').trim()!==String(e.base[f]||'').trim()) ov[f]=e[f]||''; });
+    if(Object.keys(ov).length) e.ov=ov; else delete e.ov;
+  });
+  const gone=dayOrig.filter(e=>e.src==='sheet'&&!dayEntries.includes(e));
+  const changed=dayWas!==JSON.stringify([dayOrig.map(e=>e.ov||0),dayHide])||gone.length>0;
+  await hideSheetEntries(dayKey,gone,dayHide);
+  if(!clean.length) delete calData[dayKey]; else calData[dayKey]=recFromEntries(clean);
   await saveCal();
   ovDay.classList.remove('show');
   renderCalendar();
   toast('저장 완료');
+  if(changed) syncFromSheet(true);   // 도감 무게·횟수에도 바로 반영
 });
+// 앱에서 지운 시트 기록을 기억해 동기화 때 다시 넣지 않는다
+async function hideSheetEntries(day,gone,rest){
+  const list=(rest||[]).concat(gone.map(e=>({act:e.act,base:e.base})));
+  if(list.length) marks.hide[day]=list; else delete marks.hide[day];
+  await saveMarks();
+}
 document.getElementById('dayDelete').addEventListener('click',async()=>{
+  if(!confirm('이 날 기록을 모두 삭제할까요?'))return;
+  const gone=dayOrig.filter(e=>e.src==='sheet');
+  await hideSheetEntries(dayKey,gone,marks.hide[dayKey]);
+  if(gone.length) setTimeout(()=>syncFromSheet(true),0);
   delete calData[dayKey];
   await saveCal();
   ovDay.classList.remove('show');
   renderCalendar();
   toast('기록 삭제');
 });
-document.getElementById('prevM').addEventListener('click',()=>{calCursor.setMonth(calCursor.getMonth()-1);renderCalendar();});
-document.getElementById('nextM').addEventListener('click',()=>{calCursor.setMonth(calCursor.getMonth()+1);renderCalendar();});
+document.getElementById('prevM').addEventListener('click',()=>{calCursor.setDate(1);calCursor.setMonth(calCursor.getMonth()-1);renderCalendar();});
+document.getElementById('nextM').addEventListener('click',()=>{calCursor.setDate(1);calCursor.setMonth(calCursor.getMonth()+1);renderCalendar();});
 
 /* ---- 루틴 저장 / 불러오기 ---- */
 let lastPlan=null, renamingIdx=null, editingRoutineIdx=null, saveAsMode=false;
@@ -2932,7 +3075,7 @@ document.querySelectorAll('.sub-tab').forEach(t=>{
 });
 
 const ovSR=document.getElementById('ovSaveRoutine');
-ovSR.addEventListener('click',e=>{if(e.target===ovSR)ovSR.classList.remove('show');});
+ovSR.addEventListener('click',e=>{if(e.target===ovSR){renamingIdx=null;ovSR.classList.remove('show');}});
 document.getElementById('srCancel').addEventListener('click',()=>{renamingIdx=null;ovSR.classList.remove('show');});
 document.getElementById('srSaveAs').addEventListener('click',async()=>{
   const nm=document.getElementById('srName').value.trim();
@@ -2947,7 +3090,7 @@ document.getElementById('srSaveAs').addEventListener('click',async()=>{
     custom:lastPlan.custom||false,
     memo:lastPlan.memo||'',
     plan:lastPlan.plan.map(p=>({name:p.name,role:p.role,cue:p.cue,record:p.record||''})),
-    date:new Date().toISOString().slice(0,10)
+    date:ymd(new Date())
   });
   await saveRoutines();
   editingRoutineIdx=savedRoutines.length-1;
@@ -2993,7 +3136,7 @@ document.getElementById('srSave').addEventListener('click',async()=>{
       custom:prev.custom||lastPlan.custom||false,
       memo:prev.memo||lastPlan.memo||'',
       plan:lastPlan.plan.map(p=>({name:p.name,role:p.role,cue:p.cue,record:p.record||''})),
-      date:new Date().toISOString().slice(0,10)
+      date:ymd(new Date())
     };
     await saveRoutines();
     lastPlan.name=nm;
@@ -3010,7 +3153,7 @@ document.getElementById('srSave').addEventListener('click',async()=>{
     minutes:estimateMinutes(lastPlan.plan),
     caution:!!lastPlan.caution,
     plan:lastPlan.plan.map(p=>({name:p.name,role:p.role,cue:p.cue,record:p.record||''})),
-    date:new Date().toISOString().slice(0,10)
+    date:ymd(new Date())
   });
   await saveRoutines();
   lastPlan.name=nm;
@@ -3058,6 +3201,7 @@ function renderSaved(){
     document.getElementById('savedDetail').innerHTML=h;
     const lb=document.getElementById('savedDetail').querySelector('[data-load]');
     if(lb) lb.addEventListener('click',()=>{
+      if(!okToReplace())return;
       const idx=parseInt(lb.dataset.load,10);
       const src=savedRoutines[idx];
       lastPlan={parts:src.parts||[],minutes:src.minutes,caution:src.caution,
@@ -3087,8 +3231,14 @@ function renderSaved(){
   }));
 
   el.querySelectorAll('[data-del]').forEach(b=>b.addEventListener('click',async()=>{
-    savedRoutines.splice(parseInt(b.dataset.del,10),1);
+    const di=parseInt(b.dataset.del,10);
+    if(!confirm(`'${savedRoutines[di].name}' 루틴을 삭제할까요?`))return;
+    savedRoutines.splice(di,1);
+    // 뒤에 있던 루틴의 번호가 당겨지므로 편집·진행 중인 번호도 맞춘다
+    const shift=x=>(x===null||x===di)?null:(x>di?x-1:x);
+    sessionIdx=shift(sessionIdx); editingRoutineIdx=shift(editingRoutineIdx); renamingIdx=null;
     await saveRoutines();
+    if(lastPlan) paintPlan();
     renderSaved();
     toast('삭제됨');
   }));
@@ -3207,7 +3357,11 @@ document.getElementById('stSave').addEventListener('click',async()=>{
   bodyStatus={parts:statusDraft,memo:document.getElementById('statusMemo').value.trim()};
   await Store.set(STATUS_KEY,JSON.stringify(bodyStatus));
   ovStatus.classList.remove('show');
-  if(lastPlan&&lastPlan.parts&&lastPlan.minutes) renderRoutine(lastPlan.parts,lastPlan.minutes);
+  // 아직 손대지 않은 추천 루틴만 새로 짜고, 진행·편집 중인 루틴은 그대로 둔다
+  if(lastPlan){
+    const fresh=sessionIdx===null&&editingRoutineIdx===null&&!lastPlan.name&&!lastPlan.custom&&!planTouched()&&(lastPlan.parts||[]).length;
+    if(fresh) renderRoutine(lastPlan.parts,lastPlan.minutes); else paintPlan();
+  }
   toast('몸 상태 저장됨');
 });
 
@@ -3384,7 +3538,7 @@ document.getElementById('shareAction').addEventListener('click',async()=>{
     savedRoutines.push({
       name:name||'받은 루틴',
       parts:[],minutes:minutes||estimateMinutes(plan),caution:false,custom:true,memo:'',
-      plan,date:new Date().toISOString().slice(0,10)
+      plan,date:ymd(new Date())
     });
     await saveRoutines();
     ovShare.classList.remove('show');
@@ -3637,7 +3791,7 @@ document.getElementById('buildSave').addEventListener('click',async()=>{
     name:nm,
     parts:[],minutes:estimateMinutes(buildPicked.map(p=>({role:p.role}))),caution:false,custom:true,memo,
     plan:buildPicked.map(p=>({name:p.name,role:p.role||'',cue:p.cue||'',record:''})),
-    date:new Date().toISOString().slice(0,10)
+    date:ymd(new Date())
   });
   await saveRoutines();
   ovBuild.classList.remove('show');
@@ -3705,6 +3859,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'32', d:'2026-12-24', body:'앱에서 한 일이 항상 우선 — 시트에서 온 기록을 앱에서 고치거나 지워도 동기화 때 되돌아가지 않음 (날짜 창에서 시트 내용으로 되돌리기도 가능)\n도감에서 바꾼 이름·기록 문구, 지운 동작도 그대로 유지\n루틴 완료 기록이 날짜 칸에 보이고 사라지지 않음 — 체크한 동작만 기록, 시트와 겹치면 한 번만 셈\n운동 중 앱이 닫혀도 체크와 입력이 남음\n저장 실패·시트 오류를 화면에 표시, 삭제 전에 한 번 확인\n기구 이름을 안 적은 시티드로우·하이로우는 왓슨과 따로, PT 숙제는 헬스로 분류\n월말 달 이동, 오전 일지 날짜, 루틴 덮어쓰기, 백업 불러오기 오류 수정'},
   {v:'31', d:'2026-12-24', body:'암풀다운을 등과 삼두로 분리 — 시트에 (삼두)라고 적으면 삼두 암풀다운으로'},
   {v:'30', d:'2026-12-24', body:'덤벨 컬(이두)은 당기기, 삼두 푸쉬다운은 밀기로 자동 분류'},
   {v:'29', d:'2026-12-23', body:'하이로우를 시티드로우 계열에서 분리 — 도감에서 서로 다른 동작으로 따로 보임'},
@@ -3731,6 +3886,7 @@ function paintSettings(){
   const sv=document.getElementById('setSyncVal');
   if(sv){
     if(!syncCfg.url) sv.textContent='연동 안 함';
+    else if(syncCfg.err) sv.textContent='확인 필요';
     else if(syncCfg.last){
       const t=new Date(syncCfg.last);
       sv.textContent=`${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`;
@@ -3816,7 +3972,7 @@ let sessionIdx=null;
 
 function startSession(idx){
   const src=savedRoutines[idx];
-  if(!src)return;
+  if(!src||!okToReplace())return;
   lastPlan={
     parts:src.parts||[],
     minutes:src.minutes||estimateMinutes(src.plan),
@@ -3832,19 +3988,14 @@ function startSession(idx){
   toast('시작해요 · ' + src.name);
 }
 
+function findAtlas(name){
+  const items=allItems(), n=normName(name);
+  return items.find(x=>x.name===name)||items.find(x=>normName(x.name)===n)||items.find(x=>(x.aka||[]).some(a=>normName(a)===n));
+}
 /* 동작 기록을 도감에 반영 */
 async function logToAtlas(name, weight, reps, sets, roleHint){
-  const items=allItems();
-  // 1) 정확히 일치  2) 공백·표기 차이 무시  3) 부분 일치
-  let target=items.find(x=>x.name===name);
-  if(!target){
-    const n=normName(name);
-    target=items.find(x=>normName(x.name)===n);
-  }
-  if(!target){
-    const n=normName(name);
-    target=items.find(x=>n.length>=3 && (normName(x.name).includes(n)||n.includes(normName(x.name))));
-  }
+  // 이름이 같은 동작 → 없으면 시트 연동과 같은 규칙으로 비슷한 이름 (루마니안·스모처럼 다른 동작은 묶지 않음)
+  let target=findAtlas(name)||findExercise([name,'']);
   // 4) 그래도 없으면 도감에 자동 추가
   if(!target){
     const cat=(CATS.find(c=>c.label===roleHint)||{}).key || guessCat(name) || 'glute';
@@ -3865,11 +4016,11 @@ async function logToAtlas(name, weight, reps, sets, roleHint){
   if(label){
     if(id.startsWith('u:')){
       const t=userAdded.find(i=>'u:'+i.uid===id);
-      if(t) t.record=label;
+      if(t) Object.assign(t,{record:label,recAt:ymd(new Date()),own:true});
       await saveEx();
     }else{
       overrides[id]=Object.assign({},overrides[id]||{},{
-        cat:target.cat,name:target.name,cue:target.cue,record:label
+        cat:target.cat,name:target.name,cue:target.cue,record:label,recAt:ymd(new Date())
       });
       await saveOverrides();
     }
@@ -3886,12 +4037,13 @@ async function logToAtlas(name, weight, reps, sets, roleHint){
     sortHist(weights[id]);
     await saveWeights();
   }
+  markDone(id,ymd(new Date())); await saveDone();
   return true;
 }
 
 /* ---- 구글 시트 연동 (활동·운동 기록 → 캘린더) ----
-   시트에서 온 기록은 src:'sheet' 표시. 동기화할 때마다 시트 기록만 새로 덮어쓰고,
-   앱에서 직접 넣은 기록(src 없음)은 그대로 둔다. */
+   시트에서 온 기록은 src:'sheet' 표시. 동기화할 때마다 시트 내용을 따라가되,
+   앱에서 한 일이 항상 우선이다 — 직접 넣은 기록은 그대로, 고친 칸(ov)은 고친 대로, 지운 기록(marks.hide)은 지운 대로. */
 const SYNC_KEY='atlas_sheet_sync_v1';
 let syncCfg={url:'',last:'',count:0};
 function loadSync(){
@@ -3900,7 +4052,7 @@ function loadSync(){
 function saveSync(){return Store.set(SYNC_KEY,JSON.stringify(syncCfg));}
 function sheetAct(name,part){
   const n=String(name||''), s=n+' '+String(part||'');
-  if(/PT/i.test(n)) return 'pt';
+  if(/PT/i.test(n)&&!/숙제|혼자|개인\s*운동/.test(n)) return 'pt';
   if(/걷기|워킹|러닝머신|트레드밀/.test(s)&&!/달리기|조깅|대회/.test(s)) return 'cardio';
   if(/필라테스|요가/.test(s)) return 'pil';
   if(/러닝|달리기|조깅|대회/.test(s)) return 'run';
@@ -3926,7 +4078,10 @@ function parseSheetDate(v){
   return isNaN(t)?'':ymd(t);
 }
 function recFromEntries(list){
-  return {acts:list.map(e=>e.act),entries:list,
+  // 헬스·PT를 앱과 시트 양쪽에 남긴 날은 둘 다 보여주되 횟수는 한 번만 센다
+  const inSheet=new Set(list.filter(e=>e.src==='sheet').map(e=>e.act));
+  list.forEach(e=>{ if(e.src!=='sheet'&&(e.act==='gym'||e.act==='pt')&&inSheet.has(e.act)) e.dup=true; else delete e.dup; });
+  return {acts:list.filter(e=>!e.dup).map(e=>e.act),entries:list,
     memo:list.filter(e=>e.memo).map(e=>actOf(e.act).label+': '+e.memo).join('\n')};
 }
 function sheetEntry(r){
@@ -3940,9 +4095,14 @@ function sheetEntry(r){
     const lines=detail.split(/\s*\/\s+|\s*\n\s*/).map(x=>x.trim()).filter(Boolean);
     memo+='\n'+lines.map(x=>'· '+x).join('\n');
   }
-  return {act:sheetAct(r.name,r.part),min:r.min?String(r.min):'',dist:km,memo,src:'sheet'};
+  const min=r.min?String(r.min):'';
+  return {act:sheetAct(r.name,r.part),min,dist:km,memo,src:'sheet',base:{name:String(r.name||''),min,dist:km,memo}};
 }
 const SYNC_FROM_DEFAULT='2026-11-27';
+// 앱에 기억해 둔 기록과 시트 행이 같은 것인지
+const sameBase=(a,b)=>['memo','min','dist'].every(f=>String(a[f]||'')===String(b[f]||''));
+const memoTail=x=>String(x.memo||'').split('\n').slice(1).join('\n');
+const nearBase=(a,b)=>a.name===b.name&&((a.min&&String(a.min)===String(b.min))||(memoTail(a)&&memoTail(a)===memoTail(b)));
 function applySheetRows(rows){
   // 11/27 이전 날짜는 건드리지 않는다(직접 입력한 기록과 중복 방지).
   // 11/27부터는 시트가 기준: 시트 기록을 매번 새로 반영(수정·추가 모두 따라감). 직접 입력한 기록은 유지.
@@ -3951,16 +4111,43 @@ function applySheetRows(rows){
   rows.forEach(r=>{
     const d=parseSheetDate(r.date);
     if(!d||d<from) return;
-    (byDay[d]=byDay[d]||[]).push(sheetEntry(r));
+    (byDay[d]=byDay[d]||[]).push({r,e:sheetEntry(r)});
   });
-  Object.keys(calData).forEach(k=>{
-    const list=normalizeDay(calData[k]);
-    if(!list.some(e=>e.src==='sheet')) return;
-    const keep=list.filter(e=>e.src!=='sheet');
-    if(keep.length) calData[k]=recFromEntries(keep); else delete calData[k];
-  });
-  Object.keys(byDay).forEach(k=>{
-    calData[k]=recFromEntries(normalizeDay(calData[k]).concat(byDay[k]));
+  const skip=new Set(), detailOf=new Map();   // 도감에 반영하지 않을 행 · 앱에서 고친 동작 내용
+  const days=new Set(Object.keys(byDay));
+  Object.keys(calData).forEach(k=>{ if(normalizeDay(calData[k]).some(e=>e.src==='sheet')) days.add(k); });
+  days.forEach(k=>{
+    const list=normalizeDay(calData[k]), pool=byDay[k]||[];
+    const edited=list.filter(e=>e.src==='sheet'&&e.ov&&e.base), hides=(marks.hide[k]||[]).slice();
+    const taken=new Set(), hit=new Map();
+    const pass=(arr,test)=>arr.forEach(x=>{
+      if(hit.has(x))return;
+      const p=pool.find(p=>!taken.has(p)&&test(x.base,p.e.base));
+      if(p){ taken.add(p); hit.set(x,p); }
+    });
+    pass(hides,sameBase); pass(edited,sameBase); pass(hides,nearBase); pass(edited,nearBase);
+    edited.forEach(x=>{   // 시트 쪽 시간·내용이 모두 바뀌어도 같은 종목이 하나뿐이면 같은 기록
+      if(hit.has(x))return;
+      const one=pool.filter(p=>!taken.has(p)&&p.e.base.name===x.base.name);
+      if(one.length===1){ taken.add(one[0]); hit.set(x,one[0]); }
+    });
+    hides.forEach(h=>{ const p=hit.get(h); if(p){ skip.add(p.r); h.base=p.e.base; h.act=p.e.act; } });
+    const still=hides.filter(h=>hit.has(h));
+    if(still.length) marks.hide[k]=still; else delete marks.hide[k];
+    edited.forEach(x=>{
+      const p=hit.get(x); if(!p)return;
+      const ov={...x.ov};
+      Object.keys(ov).forEach(f=>{ if(String(ov[f]||'')===String(p.e.base[f]||'')) delete ov[f]; });
+      if(!Object.keys(ov).length)return;
+      Object.assign(p.e,ov,{ov});
+      if('memo' in ov){
+        const moves=ov.memo.split('\n').filter(l=>/^·\s*\S/.test(l)).map(l=>l.replace(/^·\s*/,''));
+        if(moves.length) detailOf.set(p.r,moves.join('\n'));
+      }
+    });
+    // 직접 넣은 기록 + 고쳤는데 시트에서 사라진 기록 + 시트 기록
+    const out=list.filter(e=>e.src!=='sheet').concat(edited.filter(x=>!hit.has(x)),pool.filter(p=>!skip.has(p.r)).map(p=>p.e));
+    if(out.length) calData[k]=recFromEntries(out); else delete calData[k];
   });
   // 한 번만: 예전 연동 정리 때 비어 버린 지난 날짜를 시트 기록으로 되살린다(비어 있는 날만, 이후엔 직접 입력한 기록처럼 유지).
   if(!syncCfg.backfilled){
@@ -3977,7 +4164,7 @@ function applySheetRows(rows){
     });
     syncCfg.backfilled=true;
   }
-  return Object.keys(byDay).length;
+  return {days:Object.keys(byDay).length,skip,detailOf};
 }
 /* ---- 시트 '동작·세트·무게' → 도감 중량 추이 (Vol. 25) ----
    예: "힙쓰러스트 10kg×15×3 / 아웃타이(힙 어브덕션) 47kg×20×3"
@@ -4024,8 +4211,9 @@ function parseSheetMoves(detail){
 }
 const SHEET_ALIAS=[[/힙\s*어브덕션|어브덕션/,'아웃타이'],[/힙\s*어덕션|어덕션/,'이너타이'],[/랙풀|렉풀/,'렉풀'],[/파타나/,'파나타'],[/파나타\s*풀다운/,'파나타 렛풀다운'],[/^RDL$/i,'루마니안 데드리프트']];
 // 이름이 비슷해도 다른 동작인 표시 — 한쪽에만 있으면 같은 동작으로 묶지 않는다
-const MOVE_MARKS=[/한\s*발|한\s*다리|싱글|원레그/,/루마니안|RDL/i,/스티프/,/불가리안/,/와이드/,/인클라인/,/브릿지/,/레그컬/,/오버헤드/,/흉추/,/수퍼|슈퍼/,/밴드/,/관점/,/유지/,/암\s*풀/,/삼두/];
+const MOVE_MARKS=[/한\s*발|한\s*다리|싱글|원레그/,/루마니안|RDL/i,/스티프/,/스모/,/불가리안/,/와이드/,/인클라인/,/브릿지/,/레그컬/,/오버헤드/,/흉추/,/수퍼|슈퍼/,/밴드/,/관점/,/유지/,/암\s*풀/,/삼두/];
 const BRANDS=/파나타|왓슨|해머|프라임|아틀란티스/;
+const GEAR=/파나타|왓슨|해머|프라임|아틀란티스|케이블\s*시티드/;   // 기구를 특정하는 이름
 function sameKind(a,b){
   if(!MOVE_MARKS.every(re=>re.test(a)===re.test(b))) return false;
   const x=(a.match(BRANDS)||[])[0], y=(b.match(BRANDS)||[])[0];
@@ -4048,7 +4236,7 @@ function editDist(a,b){
 }
 // 직접 만든·기본 동작에서 먼저 찾고, 없을 때만 시트에서 자동으로 만든 동작을 본다(기록 순서에 따라 결과가 바뀌지 않게)
 function findExercise(names){
-  const all=allItems(), auto=x=>x.mine&&x.cue===SHEET_AUTO_CUE;
+  const all=allItems(), auto=isAuto;
   return findIn(all.filter(x=>!auto(x)),names)||findIn(all.filter(auto),names);
 }
 function findIn(items,names){
@@ -4064,11 +4252,13 @@ function findIn(items,names){
   const seatedOk=(nm,x)=>!taai(nm)||standing===/스탠딩|서서/.test(x.name);
   for(const nm of list){ const t=items.find(x=>x.name===nm); if(t&&seatedOk(nm,t)) return t; }
   for(const nm of list){ const n=normName(nm); const t=items.find(x=>normName(x.name)===n); if(t&&seatedOk(nm,t)) return t; }
+  // 앱에서 이름을 바꾼 동작은 예전 이름으로도 찾는다
+  for(const nm of list){ const n=normName(nm); const t=items.find(x=>(x.aka||[]).some(a=>normName(a)===n)); if(t) return t; }
   const core=x=>normName(x).replace(/머신/g,'');
   const machine=/머신/.test(main+' '+alt);
   for(const nm of list){
     const n=core(nm); if(n.length<3) continue;
-    const cands=items.filter(x=>{ const k=core(x.name); return k.length>=3&&(k.includes(n)||n.includes(k))&&sameKind(nm,x.name)&&seatedOk(nm,x); });
+    const cands=items.filter(x=>{ const k=core(x.name); return k.length>=3&&(k.includes(n)||n.includes(k))&&sameKind(nm,x.name)&&!(GEAR.test(x.name)&&!GEAR.test(main+' '+alt))&&seatedOk(nm,x); }); // 기구 이름을 안 적었으면 왓슨 등 특정 기구로 넣지 않는다
     if(!cands.length) continue;
     // 머신이라고 안 썼으면 머신이 아닌 쪽, 그다음 이름이 가장 가까운 쪽
     const score=x=>(!machine&&/머신/.test(x.name)?100:0)+Math.abs(core(x.name).length-n.length)+(x.mine?0:.5);
@@ -4088,30 +4278,50 @@ function findIn(items,names){
   return null;
 }
 const SHEET_AUTO_CUE='(시트 기록에서 추가된 동작)';
-function applySheetWeights(rows){
+// 시트에서 자동으로 만들었고 앱에서 손대지 않은 동작
+const isAuto=x=>!!(x&&(x.mine||x.uid)&&x.cue===SHEET_AUTO_CUE&&!x.own);
+// 동기화가 써 넣은 '최근 기록' 문구
+const AUTO_REC=/^(?:(?:보조 )?[\d.]+kg(?: \d+회)?(?: × \d+세트)?|\d+회(?: × \d+세트)?|무게 미기록) \(\d{2}\/\d{2}\)$/;
+function applySheetWeights(rows,skip,detailOf){
   const from=syncCfg.from||SYNC_FROM_DEFAULT;
   const pts={}; // id -> [{...}]
   const done={}; // id -> {날짜:{r,st}} 무게가 없어도 한 동작은 모두 센다
   let addedEx=false;
   // '덤벨프레스 각'처럼 이름 뒤에 붙은 말은 떼어 낸다
-  userAdded.forEach(i=>{ if(i.cue===SHEET_AUTO_CUE&&/\s(각|각각|양손|한손|양쪽|한쪽)$/.test(i.name)){ i.name=i.name.replace(/\s+\S+$/,''); addedEx=true; } });
+  userAdded.forEach(i=>{ if(isAuto(i)&&/\s(각|각각|양손|한손|양쪽|한쪽)$/.test(i.name)){ i.name=i.name.replace(/\s+\S+$/,''); addedEx=true; } });
   // 예전 동기화 때 자동으로 만든 동작(오타 등)은 이번 시트 기록에 없으면 지운다
-  const autoIds=userAdded.filter(i=>i.cue===SHEET_AUTO_CUE).map(i=>'u:'+i.uid);
+  const autoIds=userAdded.filter(isAuto).map(i=>'u:'+i.uid);
+  const dropped=x=>marks.drop.includes(normName(x))&&!allItems().some(i=>normName(i.name)===normName(x));
+  // '최근 기록' 문구를 담는 곳(직접 추가한 동작 / 기본 동작의 수정본)
+  const recBox=id=>{
+    if(id.startsWith('u:')) return userAdded.find(i=>'u:'+i.uid===id);
+    const b=BUILTIN.find(i=>'b:'+i.name===id); if(!b) return null;
+    return overrides[id]=Object.assign({cat:b.cat,name:b.name,cue:b.cue,record:b.record},overrides[id]||{});
+  };
+  const setRec=(id,day,label)=>{
+    const t=recBox(id); if(!t||t.record===label) return;
+    if(t.recAt&&day<=t.recAt) return;                       // 앱에서 직접 쓴 문구가 더 새것
+    if(t.record&&!AUTO_REC.test(t.record)) t.rec0=t.record; // 나중에 되돌릴 수 있게 원래 문구를 남긴다
+    t.record=label; delete t.recAt;
+    if(id.startsWith('u:')) addedEx=true;
+  };
   rows.forEach(r=>{
     const full=parseSheetDate(r.date);
-    if(!full||full<from) return;
+    if(!full||full<from||(skip&&skip.has(r))) return;
     const lite=/생리/.test(String(r.memo||''))&&/\d+\s*[~-]\s*\d+\s*%/.test(String(r.memo||''));
     const strength=!r.type||String(r.type)==='운동';
     if(/걷기|달리기|인터벌|클래스|요가|자전거/.test(String(r.name||''))) return;
-    parseSheetMoves(r.detail).forEach(mv=>{
+    parseSheetMoves(detailOf&&detailOf.has(r)?detailOf.get(r):r.detail).forEach(mv=>{
       if(!mv.w&&!strength) return;
       if(/암\s*풀\s*다운/.test(mv.name)&&/삼두/.test(mv.name+mv.alt)) mv.name='삼두 암풀다운'; // 등(광배) 암풀다운과 따로
+      if(dropped(mv.name)) return;
       let t=findExercise([mv.name,mv.alt]);
       if(!t){
         if(mv.name.length<2||mv.name.length>16||!/[가-힣]/.test(mv.name)||NOT_A_MOVE.test(mv.name)) return;
         const uid='x'+Math.random().toString(36).slice(2,9);
         const both=mv.name+' '+mv.alt;
-        const nm=/아웃타이|어브덕션/.test(both)?'아웃타이 · 앉아서':/이너타이|어덕션/.test(both)?'이너타이 · 앉아서':mv.name;
+        const nm=/아웃타이|어브덕션/.test(both)?'아웃타이 · 앉아서':/이너타이|어덕션/.test(both)?'이너타이 · 앉아서':mv.name.replace(/시티드\s+로우/,'시티드로우').replace(/하이\s+로우/,'하이로우');
+        if(dropped(nm)) return;
         const again=allItems().find(x=>x.name===nm);
         if(again){ t=again; }
         else{
@@ -4121,7 +4331,7 @@ function applySheetWeights(rows){
         }
         if(!t) return;
       }
-      if(!(weights[t.id]||[]).some(h=>!h.s&&histKey(h)===full)) (done[t.id]=done[t.id]||{})[full]={r:mv.reps,st:mv.sets};
+      if((appDone[t.id]||[]).includes(full)||!(weights[t.id]||[]).some(h=>!h.s&&histKey(h)===full)) (done[t.id]=done[t.id]||{})[full]={r:mv.reps,st:mv.sets};
       if(!mv.w) return;
       const p={d:full.slice(5),f:full,w:mv.w,s:1};
       if(mv.assist) p.a=1;
@@ -4140,12 +4350,15 @@ function applySheetWeights(rows){
     const keep=(weights[id]||[]).filter(h=>!h.s);
     if(keep.length!==(weights[id]||[]).length){ weights[id]=keep; hadSheet.push(id); }
   });
-  // 예전에 잘못 연결됐던 동작의 자동 '최근 기록' 문구는 지운다
-  hadSheet.forEach(id=>{
+  // 더 이상 연결되지 않는 동작의 자동 '최근 기록' 문구는 원래 문구나 직접 기록한 마지막 무게로 되돌린다
+  userAdded.map(i=>'u:'+i.uid).concat(Object.keys(overrides)).forEach(id=>{
     if(pts[id]) return;
-    const auto=/\(\d{2}\/\d{2}\)$/;
-    if(id.startsWith('u:')){ const t=userAdded.find(i=>'u:'+i.uid===id); if(t&&auto.test(t.record||'')){ t.record=''; addedEx=true; } }
-    else if(overrides[id]&&auto.test(overrides[id].record||'')) overrides[id].record='';
+    const t=id.startsWith('u:')?userAdded.find(i=>'u:'+i.uid===id):overrides[id];
+    if(!t||t.recAt||!AUTO_REC.test(t.record||'')) return;
+    const own=(weights[id]||[]).slice(-1)[0], b=BUILTIN.find(i=>'b:'+i.name===id)||{};
+    t.record=t.rec0||(own?own.w+'kg ('+own.d.replace('-','/')+')':'')||b.record||'';
+    delete t.rec0;
+    if(id.startsWith('u:')) addedEx=true;
   });
   const touched=[];
   Object.keys(pts).forEach(id=>{
@@ -4158,14 +4371,14 @@ function applySheetWeights(rows){
     touched.push(id);
   });
   sheetDone={};
-  Object.keys(done).forEach(id=>{ sheetDone[id]=Object.keys(done[id]).length; });
+  Object.keys(done).forEach(id=>{ sheetDone[id]=Object.keys(done[id]); });
   autoIds.forEach(id=>{
     if(pts[id]||done[id]){
       const t=userAdded.find(i=>'u:'+i.uid===id), g=t&&guessCat(t.name);
       if(t&&t.cat==='glute'&&g!=='glute'){ t.cat=g; addedEx=true; } // 분류가 잘못 잡혔던 자동 추가 동작
       return;
     }
-    if((weights[id]||[]).length) return; // 직접 기록한 점이 있으면 남긴다
+    if((weights[id]||[]).length||(appDone[id]||[]).length||counts[id]||photos[id]) return; // 앱에서 쓴 흔적이 있으면 남긴다
     const i=userAdded.findIndex(x=>'u:'+x.uid===id);
     if(i>=0){ userAdded.splice(i,1); addedEx=true; }
     delete weights[id]; delete counts[id]; delete overrides[id];
@@ -4175,21 +4388,15 @@ function applySheetWeights(rows){
     const arr=weights[id]; const last=arr[arr.length-1];
     if(!last||!last.s) return;
     const label=((last.a?'보조 ':'')+last.w+'kg'+(last.r?' '+last.r+'회':'')+(last.st?' × '+last.st+'세트':'')+' ('+last.d.replace('-','/')+')').trim();
-    if(id.startsWith('u:')){
-      const t=userAdded.find(i=>'u:'+i.uid===id); if(t) t.record=label;
-    }else{
-      const base=BUILTIN.find(i=>'b:'+i.name===id)||{};
-      overrides[id]=Object.assign({cat:base.cat,name:base.name,cue:base.cue},overrides[id]||{},{record:label});
-    }
+    setRec(id,histKey(last),label);
   });
   // 무게 없이 한 동작은 횟수를 '최근 기록'에 (직접 쓴 문구는 건드리지 않는다)
   Object.keys(done).forEach(id=>{
     if((weights[id]||[]).length) return;
     const day=Object.keys(done[id]).sort().pop(), x=done[id][day], it=allItems().find(i=>i.id===id);
-    if(!it||(it.record&&!/\(\d{2}\/\d{2}\)$/.test(it.record))) return;
+    if(!it||(it.record&&!AUTO_REC.test(it.record))) return;
     const label=((x.r?x.r+'회'+(x.st?' × '+x.st+'세트':''):'무게 미기록')+' ('+day.slice(5).replace('-','/')+')');
-    if(id.startsWith('u:')){ const t=userAdded.find(i=>'u:'+i.uid===id); if(t&&t.record!==label){ t.record=label; addedEx=true; } }
-    else { const base=BUILTIN.find(i=>'b:'+i.name===id)||{}; overrides[id]=Object.assign({cat:base.cat,name:base.name,cue:base.cue},overrides[id]||{},{record:label}); }
+    setRec(id,day,label);
   });
   return {count:Object.keys(done).length,addedEx};
 }
@@ -4202,16 +4409,25 @@ async function syncFromSheet(silent){
     const res=await fetch(syncCfg.url,{cache:'no-store'});
     const j=await res.json();
     if(!j||!Array.isArray(j.rows)) throw new Error(j&&j.error||'bad');
-    const days=applySheetRows(j.rows);
+    // 시트가 비었거나 기록이 갑자기 절반 아래로 줄면 앱 기록을 지우지 않는다
+    const from=syncCfg.from||SYNC_FROM_DEFAULT;
+    const now=j.rows.filter(r=>{ const d=parseSheetDate(r.date); return d&&d>=from; }).length;
+    const had=Object.keys(calData).reduce((n,k)=>n+normalizeDay(calData[k]).filter(e=>e.src==='sheet').length,0);
+    if(had&&(!now||(had>=6&&now<had/2))){
+      if(silent||!confirm(`시트 기록이 ${had}건에서 ${now}건으로 줄었어요. 앱에도 그대로 반영할까요?`)) throw new Error('shrunk');
+    }
+    const applied=applySheetRows(j.rows), days=applied.days;
     let wres={count:0,addedEx:false};
-    try{ wres=applySheetWeights(j.rows); }catch(err){ console.warn('weight sync',err); }
-    syncCfg.last=new Date().toISOString(); syncCfg.count=j.rows.length; syncCfg.days=days; syncCfg.moves=wres.count; syncCfg.done=sheetDone;
-    await saveCal(); await saveSync(); await saveWeights(); await saveOverrides();
+    try{ wres=applySheetWeights(j.rows,applied.skip,applied.detailOf); }catch(err){ console.warn('weight sync',err); }
+    syncCfg.last=new Date().toISOString(); syncCfg.count=j.rows.length; syncCfg.days=days; syncCfg.moves=wres.count; syncCfg.done=sheetDone; syncCfg.err='';
+    await saveCal(); await saveMarks(); await saveSync(); await saveWeights(); await saveOverrides();
     if(wres.addedEx){ await saveEx(); await saveCounts(); }
     renderCalendar(); renderAtlas();
     if(!silent) toast(days?'시트 기록 '+days+'일 · 동작 무게 '+wres.count+'개 반영':'반영할 기록 없음');
   }catch(e){
-    if(!silent) toast('불러오기 실패 — 주소를 확인해주세요');
+    const shrunk=e&&e.message==='shrunk';
+    if(shrunk||navigator.onLine!==false){ syncCfg.err=shrunk?'시트 기록이 크게 줄어서 앱 기록을 그대로 뒀어요':'시트를 불러오지 못했어요'; await saveSync(); }
+    if(!silent) toast(shrunk?'앱 기록을 그대로 뒀어요 · 시트를 확인해주세요':'불러오기 실패 — 주소를 확인해주세요');
   }finally{ syncing=false; }
 }
 function syncBoxHtml(){
@@ -4220,7 +4436,7 @@ function syncBoxHtml(){
   return `<div class="sync-box"><div class="label" style="margin-bottom:6px">Sheet Sync</div>
     <input id="syncUrl" type="url" placeholder="Apps Script 웹앱 주소 붙여넣기" value="${esc(syncCfg.url||'')}">
     <div class="sync-row"><button id="syncSave">주소 저장</button><button class="main" id="syncNow">지금 불러오기</button></div>
-    <div class="sync-meta">마지막 동기화: ${when}<br>${(syncCfg.from||SYNC_FROM_DEFAULT).slice(5).replace('-','/')}부터의 시트 기록을 가져와요. '동작·세트·무게' 칸의 무게(kg)는 도감 중량 추이에도 반영돼요. 그 전 날짜와 직접 입력한 기록은 건드리지 않아요.</div></div>`;
+    <div class="sync-meta">${syncCfg.err?'⚠ '+esc(syncCfg.err)+'<br>':''}마지막 동기화: ${when}<br>${(syncCfg.from||SYNC_FROM_DEFAULT).slice(5).replace('-','/')}부터의 시트 기록을 가져와요. '동작·세트·무게' 칸의 무게(kg)는 도감 중량 추이에도 반영돼요. 앱에서 직접 넣거나 고치거나 지운 내용은 동기화해도 그대로 유지돼요.</div></div>`;
 }
 function wireSyncBox(){
   const sv=document.getElementById('syncSave'), nw=document.getElementById('syncNow');
@@ -4267,8 +4483,53 @@ async function mergeTypos(){
   if(!n) return;
   await saveWeights(); await saveCounts(); await savePhotos(); await saveOverrides(); await saveRoutines(); await saveEx();
 }
-Promise.all([loadEx(),loadLogs(),loadCal(),loadOverrides(),loadPhotos(),loadRoutines(),loadWeights(),loadCounts(),loadGoal(),loadStatus(),loadSync()])
+/* 예전 버전이 남긴 문제 바로잡기 (여러 번 실행해도 결과가 같다) */
+async function repairOld(){
+  // 1) 루틴 완료 기록이 메모에만 남고 날짜 칸에는 안 보이던 것
+  let cal=0;
+  Object.keys(calData).forEach(k=>{
+    const rec=calData[k];
+    if(!rec||!Array.isArray(rec.entries)) return;
+    const base=recFromEntries(rec.entries.map(e=>({...e}))).memo, memo=String(rec.memo||'');
+    if(memo.length<=base.length||!memo.startsWith(base)) return;
+    const rest=memo.slice(base.length).trim();
+    if(!rest) return;
+    calData[k]=recFromEntries(normalizeDay(rec).concat({act:'gym',min:'',dist:'',memo:rest,src:'routine'}));
+    cal++;
+  });
+  if(cal) await saveCal();
+  // 2) 직접 만든 루틴에서 큰따옴표 뒤가 잘린 큐잉
+  let cue=0;
+  const items=allItems();
+  savedRoutines.forEach(r=>(r.plan||[]).forEach(x=>{
+    const it=x.cue&&items.find(i=>i.name===x.name);
+    if(it&&it.cue.length>x.cue.length&&it.cue.startsWith(x.cue)&&it.cue[x.cue.length]==='"'){ x.cue=it.cue; cue++; }
+  }));
+  if(cue) await saveRoutines();
+}
+
+/* 쓰던 내용이 있을 때 창 바깥을 눌러도 닫히지 않게 */
+const KEEP_OVS=['ovLog','ovDay','ovEdit','ovBuild','ovEx'];
+const setDirty=t=>{ const o=t.closest('.ov'); if(o&&KEEP_OVS.includes(o.id)) o.dataset.dirty='1'; };
+document.addEventListener('input',e=>{ if(e.target.closest&&e.target.id!=='buildSearch') setDirty(e.target); },true);
+document.addEventListener('click',e=>{
+  const t=e.target;
+  if(!t.closest) return;
+  if(t.closest('#actRow .pick,#dayEntries button,#builderList .builder-item')) setDirty(t);
+  if(KEEP_OVS.includes(t.id)&&t.dataset.dirty){ e.stopPropagation(); toast('쓰던 내용이 있어요 · 저장하거나 Cancel을 눌러주세요'); }
+},true);
+KEEP_OVS.forEach(id=>{
+  const o=document.getElementById(id);
+  new MutationObserver(()=>{ if(!o.classList.contains('show')) delete o.dataset.dirty; }).observe(o,{attributes:true,attributeFilter:['class']});
+});
+
+function loadAll(){
+  return Promise.all([loadEx(),loadLogs(),loadCal(),loadOverrides(),loadPhotos(),loadRoutines(),loadWeights(),loadCounts(),loadGoal(),loadStatus(),loadSync(),loadDone(),loadMarks()]);
+}
+loadAll()
   .then(()=>mergeTypos().catch(e=>console.warn('merge',e)))
+  .then(()=>repairOld().catch(e=>console.warn('repair',e)))
+  .then(()=>restoreDraft().catch(e=>console.warn('draft',e)))
   .then(()=>{renderAtlas();renderCalendar();paintLede();syncFromSheet(true);});
 </script>
 </body>
