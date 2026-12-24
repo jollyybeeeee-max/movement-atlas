@@ -993,6 +993,11 @@
   }
   .eb-note{ font-size:11.5px;color:var(--bone-dim);margin-top:10px;line-height:1.6; }
   .eb-back{ display:block;margin:6px 0 4px;font-size:11.5px;color:var(--ember-lt); }
+  .eb-send{ display:flex;align-items:center;gap:9px;margin-top:12px;font-size:12.5px;color:var(--bone); }
+  .eb-send input{ width:18px !important;height:18px;accent-color:#C9663B;margin:0;flex:0 0 auto; }
+  .body-tag{ font-size:11.5px;color:#D99A9A;margin:2px 0 6px;line-height:1.6; }
+  .body-tag.care{ color:var(--ember-lt); }
+  .builder-name .body-tag{ display:block;margin:2px 0 0; }
   .eb-del{
     background:none;border:none;color:var(--bone-faint);
     font-family:'IBM Plex Mono',monospace;font-size:9px;
@@ -1406,8 +1411,9 @@
 <div class="ov" id="ovStatus">
   <div class="sheet">
     <h3>몸 상태</h3>
-    <p class="est-note" style="padding:0 0 20px;">불편한 곳을 표시해두면<br>루틴에서 해당 동작을 빼거나 주의를 띄워드려요.</p>
+    <p class="est-note" style="padding:0 0 20px;"><b style="font-weight:500">통증 있음</b> 부담이 큰 동작을 루틴에서 모두 빼요.<br><b style="font-weight:500">회복 중</b> 무거운 동작만 빼고 나머지는 ‘가볍게’로 표시해요.<br>다 나으면 ‘괜찮음’으로 바꿔주세요.</p>
     <div id="statusList"></div>
+    <p class="est-note" id="statusPreview" style="padding:16px 0 0;color:var(--bone-dim);"></p>
     <div class="fld" style="margin-top:20px;"><label>메모 (선택)</label><textarea id="statusMemo" placeholder="예: 7월 데드리프트 중 통증, 체외충격파 치료 중"></textarea></div>
     <div class="acts">
       <button class="btn btn-g" id="stCancel">Cancel</button>
@@ -2448,10 +2454,11 @@ function pickRand(a,n){const p=a.slice(),o=[];while(p.length&&o.length<n)o.push(
 function buildPlan(parts,minutes){
   let slots=Math.max(2,Math.round(minutes/5));
   const plan=[];let caution=false;
-  const core=itemsFor('core'),align=itemsFor('align'),
-    glute=itemsFor('glute').concat(itemsFor('hamstring')),
-    squat=itemsFor('squat'),hinge=itemsFor('hinge'),
-    pull=itemsFor('pull'),push=itemsFor('push');
+  const F=k=>bodyOk(itemsFor(k));   // 지금 몸 상태에 부담이 큰 동작은 처음부터 뺀다
+  const core=F('core'),align=F('align'),
+    glute=F('glute').concat(F('hamstring')),
+    squat=F('squat'),hinge=F('hinge'),
+    pull=F('pull'),push=F('push');
   const used=()=>plan.map(p=>p.name);
   const take=(pool,role)=>{
     const av=(pool||[]).filter(x=>!used().includes(x.name));
@@ -2463,26 +2470,24 @@ function buildPlan(parts,minutes){
     take(wp,'웜업 · 정렬');
   }
   const q=[];
-  const blocked=(typeof blockedCats==='function')?blockedCats():new Set();
-  const S=(cat,pool)=>blocked.has(cat)?[]:pool;
   const compoundFirst=(typeof goalObj==='function')&&goalObj().order==='compound';
 
   if(parts.includes('lower'))q.push({i:0,steps: compoundFirst ? [
-    {pool:minutes>=20?S('squat',squat):[],role:'스쿼트 · 복합'},
-    {pool:minutes>=30?S('hinge',hinge):[],role:'힙힌지 · 복합',flag:'h'},
-    {pool:S('glute',glute),role:'둔근 · 햄스트링'},
-    {pool:S('glute',glute),role:'둔근 · 햄스트링'},
-    {pool:S('glute',glute),role:'둔근 · 햄스트링'}
+    {pool:minutes>=20?squat:[],role:'스쿼트 · 복합'},
+    {pool:minutes>=30?hinge:[],role:'힙힌지 · 복합',flag:'h'},
+    {pool:glute,role:'둔근 · 햄스트링'},
+    {pool:glute,role:'둔근 · 햄스트링'},
+    {pool:glute,role:'둔근 · 햄스트링'}
   ] : [
-    {pool:S('glute',glute),role:'둔근 활성화'},
-    {pool:S('glute',glute),role:'둔근 · 햄스트링'},
-    {pool:minutes>=20?S('squat',squat.filter(x=>!/스미스|바벨/.test(x.name))):[],role:'스쿼트 패턴'},
-    {pool:minutes>=45?S('hinge',hinge):[],role:'힙힌지 · 가벼운 무게',flag:'h'},
-    {pool:S('glute',glute),role:'둔근 · 햄스트링 마무리'}
+    {pool:glute,role:'둔근 활성화'},
+    {pool:glute,role:'둔근 · 햄스트링'},
+    {pool:minutes>=20?squat.filter(x=>!/스미스|바벨/.test(x.name)):[],role:'스쿼트 패턴'},
+    {pool:minutes>=45?hinge:[],role:'힙힌지 · 가벼운 무게',flag:'h'},
+    {pool:glute,role:'둔근 · 햄스트링 마무리'}
   ]});
   if(parts.includes('upper'))q.push({i:0,steps:[
-    {pool:S('pull',pull),role:'당기기 · 등'},{pool:S('push',push),role:'밀기 · 어깨 가슴'},
-    {pool:S('pull',pull),role:'당기기 · 등'},{pool:S('push',push),role:'밀기 · 어깨 가슴'},
+    {pool:pull,role:'당기기 · 등'},{pool:push,role:'밀기 · 어깨 가슴'},
+    {pool:pull,role:'당기기 · 등'},{pool:push,role:'밀기 · 어깨 가슴'},
     {pool:pull,role:'당기기 · 등'}
   ]});
   if(parts.includes('core'))q.push({i:0,steps:[
@@ -2528,7 +2533,7 @@ function swapStep(idx){
   if(!lastPlan)return;
   const cur=lastPlan.plan[idx];
   const inUse=lastPlan.plan.map(p=>p.name);
-  const pool=poolForRole(cur.role).filter(x=>!inUse.includes(x.name));
+  const pool=bodyOk(poolForRole(cur.role)).filter(x=>!inUse.includes(x.name));
   if(!pool.length){toast('대체할 동작이 더 없어요');return;}
   const next=pool[Math.floor(Math.random()*pool.length)];
   lastPlan.plan[idx]={...next,role:cur.role,done:false};
@@ -2540,7 +2545,7 @@ function renderRoutine(parts,minutes){
   sessionIdx=null;
   const {plan,caution}=buildPlan(parts,minutes);
   const out=document.getElementById('routineOut');
-  if(!plan.length){out.innerHTML=`<div class="void-note">등록된 동작이 없어요</div>`;lastPlan=null;return;}
+  if(!plan.length){out.innerHTML=`<div class="void-note">${warnParts().length?'지금 몸 상태로 추천할 동작이 없어요<br>다른 부위를 고르거나 오늘은 쉬어가세요':'등록된 동작이 없어요'}</div>`;lastPlan=null;return;}
   lastPlan={parts,minutes,plan,caution};
   paintPlan();
 }
@@ -2552,7 +2557,7 @@ function paintPlan(){
   const label=parts.map(k=>(PARTS.find(p=>p.key===k)||{}).label).filter(Boolean).join(' + ');
   const out=document.getElementById('routineOut');
   let h='';
-  if(caution)h+=`<div class="note warn">힙힌지(데드리프트) 동작이 포함돼 있어요. 허리 통증 이력이 있으니 가벼운 무게로 패턴 연습하듯 진행하고, 조금이라도 불편하면 바로 빼주세요.</div>`;
+  if(caution&&!warnParts().length)h+=`<div class="note">데드리프트·힌지 동작이 있어요. 가벼운 무게로 자세부터 확인하고 올리세요.</div>`;
   if(sessionIdx!==null && lastPlan.name){
     h+=`<div class="session-bar"><span class="sb-name">${esc(lastPlan.name)}</span><span class="sb-tag">진행 중</span></div>`;
   }else if(editingRoutineIdx!==null && lastPlan.name){
@@ -2561,10 +2566,15 @@ function paintPlan(){
   h+=`<div class="note">${label||'내 루틴'} · 약 ${estimateMinutes(plan)}분 · ${plan.length}개 동작<br>무게·횟수를 넣고 "기록"을 누르면 도감에 반영돼요</div>`;
   const G2=goalObj();
   h+=`<div class="note" style="border-left-color:var(--ember)"><b style="font-weight:500">목표 · ${G2.label}</b><br>${G2.note}</div>`;
-  const wparts=(typeof warnParts==='function')?warnParts():[];
+  const wparts=warnParts();
   if(wparts.length){
     const txt=wparts.map(b=>b.label+(bodyStatus.parts[b.key]==='pain'?' 통증':' 회복 중')).join(' · ');
-    h+=`<div class="note warn"><b style="font-weight:500">몸 상태 · ${txt}</b><br>해당 부위에 부담이 큰 동작은 루틴에서 빼거나 줄였어요. 그래도 불편하면 건너뛰세요.${bodyStatus.memo?'<br>'+esc(bodyStatus.memo):''}</div>`;
+    const bad=plan.filter(p=>bodyCheck(p).level==='block').length, care=plan.filter(p=>bodyCheck(p).level==='care').length;
+    h+=`<div class="note warn"><b style="font-weight:500">몸 상태 · ${txt}</b><br>`
+      +(bad?`지금 상태에 부담이 큰 동작이 ${bad}개 있어요.`:'부담이 큰 동작은 들어 있지 않아요.')
+      +(care?` ‘가볍게’ 표시가 있는 ${care}개는 무게를 낮춰서 하세요.`:'')
+      +`<br>동작 이름으로 걸러서 놓칠 수 있어요. 아프면 바로 멈추세요.${bodyStatus.memo?'<br>'+esc(bodyStatus.memo):''}`
+      +(bad&&bad<plan.length?'<button class="txt-btn eb-back" id="dropBad">부담 큰 동작 빼기</button>':'')+`</div>`;
   }
   plan.forEach((it,i)=>{
     const G=goalObj();
@@ -2587,6 +2597,7 @@ function paintPlan(){
       <div class="step-b">
         <p class="step-name">${esc(it.name)}</p>
         <div class="step-role">${esc(it.role)}</div>
+        ${bodyTag(it)}
         <div class="step-sets">${reps}</div>
         ${lastRec?`<div class="last-rec">지난 기록 · ${esc(lastRec)}${prevW?`<span class="trend">${prevW.d} ${prevW.w}kg${trend}</span>`:''}</div>`:''}
         <p class="step-cue">${esc(it.cue)}</p>
@@ -2658,6 +2669,11 @@ function paintPlan(){
       paintPlan();
     });
   });
+  const db=document.getElementById('dropBad');
+  if(db) db.addEventListener('click',()=>{
+    lastPlan.plan=lastPlan.plan.filter(p=>bodyCheck(p).level!=='block');
+    paintPlan(); toast('이번 운동에서만 뺐어요');
+  });
   const asb=document.getElementById('addStepBtn');
   if(asb) asb.addEventListener('click',openStepPicker);
   out.querySelectorAll('[data-check]').forEach(b=>{
@@ -2705,6 +2721,11 @@ function paintPlan(){
     tryRoutine();
     window.scrollTo({top:0,behavior:'smooth'});
     toast(did.length<plan.length?`완료! ${plan.length}개 중 ${did.length}개를 기록했어요`:'완료! 오늘 기록에 저장했어요');
+    // 시트에 아직 헬스 기록이 없으면 시간·칼로리를 넣고 바로 보낼 수 있게 오늘 창을 연다
+    if(canAdd(key)&&!normalizeDay(calData[key]).some(e=>e.src==='sheet'&&e.act==='gym')){
+      openDay(key,true);
+      const bl=[...document.querySelectorAll('#dayEntries .entry-block')].pop(); if(bl) bl.scrollIntoView({block:'center'});
+    }
   });
   document.getElementById('saveAsBtn').addEventListener('click',()=>{
     saveAsMode=true; renamingIdx=null;
@@ -2909,6 +2930,8 @@ function normalizeDay(rec){
   return acts.map((a,i)=>({act:a,min:'',dist:'',memo:i===0?(rec.memo||''):''}));
 }
 
+const likeInSheet=e=>dayEntries.some(x=>x!==e&&x.src==='sheet'&&x.act===e.act);
+function kcalHint(e){ const g=kcalGuess(e.act,e.min); return g?'약 '+g.mid:'비워도 돼요'; }
 function renderDayEntries(){
   const wrap=document.getElementById('dayEntries');
   if(!dayEntries.length){
@@ -2920,16 +2943,18 @@ function renderDayEntries(){
         <div class="entry-block-top">
           <span class="eb-dot" style="background:${a.color}"></span>
           <span class="eb-name">${a.label}</span>
-          ${e.src==='sheet'?`<span class="eb-src">${e.ov?'시트 · 수정함':'시트'}</span>`:e.src==='routine'?'<span class="eb-src">앱 루틴</span>':''}
+          ${e.src==='sheet'?`<span class="eb-src">${e.ov?'시트 · 수정함':'시트'}</span>`:e.aid?'<span class="eb-src">시트로 보낼 예정</span>':e.src==='routine'?'<span class="eb-src">앱 루틴</span>':''}
           <button class="eb-del" data-rm="${i}">삭제</button>
         </div>
         <div class="eb-fields">
           <div class="fld"><label>시간 (분)</label><input type="number" inputmode="numeric" data-f="min" data-i="${i}" value="${e.min||''}" placeholder="0"></div>
           ${needsDistance(e.act)?`<div class="fld"><label>거리 (km)</label><input type="number" inputmode="decimal" step="0.1" data-f="dist" data-i="${i}" value="${e.dist||''}" placeholder="0"></div>`:''}
+          ${e.src!=='sheet'&&canAdd(dayKey)?`<div class="fld"><label>칼로리 (kcal)</label><input type="number" inputmode="numeric" data-f="kcal" data-i="${i}" value="${e.kcal||''}" placeholder="${kcalHint(e)}"></div>`:''}
         </div>
         <div class="eb-memo"><textarea data-f="memo" data-i="${i}" rows="1" placeholder="메모 · 예: 힙쓰러스트 40kg 12×3">${esc(e.memo||'')}</textarea></div>
         ${e.ov?`<button class="txt-btn eb-back" data-rv="${i}">시트 내용으로 되돌리기</button>`:''}
-        ${e.dup?'<div class="eb-note">시트에 같은 운동이 있어서 횟수는 한 번만 세요</div>':''}
+        ${e.src!=='sheet'&&canAdd(dayKey)?`<label class="eb-send"><input type="checkbox" data-send="${i}"${e._send?' checked':''}>시트에도 추가</label>${likeInSheet(e)?`<div class="eb-note">시트에 이미 ${a.label} 기록이 있어요. 다른 운동일 때만 켜주세요.</div>`:''}`:''}
+        ${e.dup&&!canAdd(dayKey)?'<div class="eb-note">시트에 같은 운동이 있어서 횟수는 한 번만 세요</div>':''}
       </div>`;
     }).join('');
   }
@@ -2944,9 +2969,11 @@ function renderDayEntries(){
       const i=parseInt(inp.dataset.i,10);
       dayEntries[i][inp.dataset.f]=inp.value;
       if(inp.tagName==='TEXTAREA') autoGrow(inp);
+      if(inp.dataset.f==='min'){ const k=wrap.querySelector(`[data-f="kcal"][data-i="${i}"]`); if(k) k.placeholder=kcalHint(dayEntries[i]); }
       paintDayTotal();
     });
   });
+  wrap.querySelectorAll('[data-send]').forEach(c=>c.addEventListener('change',()=>{ dayEntries[parseInt(c.dataset.send,10)]._send=c.checked; }));
   wrap.querySelectorAll('[data-rm]').forEach(b=>{
     b.addEventListener('click',()=>{
       dayEntries.splice(parseInt(b.dataset.rm,10),1);
@@ -2991,12 +3018,14 @@ function paintActRow(){
   });
 }
 
-function openDay(key){
+function openDay(key,sendRoutine){
   dayKey=key;
   dayEntries=normalizeDay(calData[key]);
   dayEntries.forEach(e=>{
     if(e.src==='sheet'&&!e.base) e.base={name:String(e.memo||'').split(' · ')[0],min:e.min||'',dist:e.dist||'',memo:e.memo||''};
   });
+  dayEntries.forEach(e=>{ if(e.aid) e._send=true; });
+  if(sendRoutine){ const r=dayEntries.filter(e=>e.src==='routine').pop(); if(r) r._send=!likeInSheet(r); }
   dayOrig=dayEntries.slice();
   dayHide=(marks.hide[key]||[]).slice();
   dayWas=JSON.stringify([dayOrig.map(e=>e.ov||0),dayHide]);
@@ -3009,11 +3038,11 @@ function openDay(key){
     const k=b.dataset.a;
     const i=dayEntries.findIndex(e=>e.act===k);
     if(i>=0){
-      const x=dayEntries[i];
-      if(x.min||x.dist||x.memo){ toast('기록이 있어요 · 지우려면 아래 삭제를 눌러주세요'); return; }
-      dayEntries.splice(i,1);
+      // 비어 있으면 끄고, 이미 기록이 있으면 같은 활동을 하나 더 만든다(예: 하루 두 번 걷기)
+      const blank=dayEntries.findIndex(x=>x.act===k&&!x.min&&!x.dist&&!x.memo&&!x.kcal);
+      if(blank>=0){ dayEntries.splice(blank,1); renderDayEntries(); paintActRow(); return; }
     }
-    else dayEntries.push({act:k,min:'',dist:'',memo:''});
+    { const e={act:k,min:'',dist:'',memo:''}; dayEntries.push(e); e._send=canAdd(dayKey)&&!likeInSheet(e); }
     renderDayEntries();paintActRow();
   }));
   paintActRow();
@@ -3032,6 +3061,16 @@ document.getElementById('daySave').addEventListener('click',async()=>{
     ['min','dist','memo'].forEach(f=>{ if(String(e[f]||'').trim()!==String(e.base[f]||'').trim()) ov[f]=e[f]||''; });
     if(Object.keys(ov).length) e.ov=ov; else delete e.ov;
   });
+  // '시트에도 추가'를 켠 기록은 보내고, 끄거나 지운 것은 보내기 목록에서 뺀다
+  let adds=0;
+  dayOrig.forEach(e=>{ if(e.aid&&!dayEntries.includes(e)) dropAdd(e.aid); });
+  clean.forEach(e=>{
+    if(e.src!=='sheet'){
+      if(e._send&&canAdd(dayKey)){ queueAdd(dayKey,e,likeInSheet(e)); adds++; }
+      else if(e.aid){ dropAdd(e.aid); delete e.aid; }
+    }
+    delete e._send;
+  });
   const gone=dayOrig.filter(e=>e.src==='sheet'&&!dayEntries.includes(e));
   const changed=dayWas!==JSON.stringify([dayOrig.map(e=>e.ov||0),dayHide])||gone.length>0;
   await hideSheetEntries(dayKey,gone,dayHide);
@@ -3040,9 +3079,10 @@ document.getElementById('daySave').addEventListener('click',async()=>{
   ovDay.classList.remove('show');
   renderCalendar();
   toast('저장 완료');
-  if(!changed) return;
+  if(canWrite()) await saveWrite();
+  if(!changed&&!adds) return;
   const edits=clean.filter(e=>e.src==='sheet'&&dayOv.has(e)&&JSON.stringify(e.ov||0)!==dayOv.get(e));
-  let sent=queueEdits(dayKey,edits,e=>JSON.parse(dayOv.get(e))||{});
+  let sent=adds+queueEdits(dayKey,edits,e=>JSON.parse(dayOv.get(e))||{});
   if(gone.length&&askSheetDelete(gone.length)) sent+=queueDeletes(dayKey,gone);
   await sendAndSync(sent);           // 시트로 보내고, 도감 무게·횟수에도 바로 반영
 });
@@ -3055,6 +3095,7 @@ async function hideSheetEntries(day,gone,rest){
 document.getElementById('dayDelete').addEventListener('click',async()=>{
   if(!confirm('이 날 기록을 모두 삭제할까요?'))return;
   const gone=dayOrig.filter(e=>e.src==='sheet');
+  dayOrig.forEach(e=>{ if(e.aid) dropAdd(e.aid); });
   await hideSheetEntries(dayKey,gone,marks.hide[dayKey]);
   delete calData[dayKey];
   await saveCal();
@@ -3189,7 +3230,6 @@ function renderSaved(){
   el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click',()=>{
     const r=savedRoutines[parseInt(b.dataset.open,10)];
     let h='';
-    if(r.caution)h+=`<div class="note warn">힙힌지 동작이 포함돼 있어요. 가벼운 무게로만 진행하고 불편하면 바로 빼주세요.</div>`;
     h+=`<div class="note">${esc(r.name)} · 약 ${r.minutes||estimateMinutes(r.plan)}분 · ${r.plan.length}개 동작${r.memo?'<br>'+esc(r.memo):''}</div>`;
     r.plan.forEach((it,i)=>{
       h+=`<div class="step">
@@ -3197,6 +3237,7 @@ function renderSaved(){
         <div class="step-b">
           <p class="step-name">${esc(it.name)}</p>
           <div class="step-role">${esc(it.role||'')}</div>
+          ${bodyTag(it)}
           ${it.record?`<div class="step-sets">이전 ${esc(it.record)}</div>`:''}
           <p class="step-cue">${esc(it.cue||'')}</p>
         </div>
@@ -3274,13 +3315,28 @@ const GOAL_PRESETS=[
 let userGoal='shape';
 function goalObj(){return GOAL_PRESETS.find(g=>g.key===userGoal)||GOAL_PRESETS[0];}
 
+/* cats·pain: 통증이면 빼는 동작 / rehab: 회복 중에도 빼는 무거운 동작(나머지는 '가볍게' 표시)
+   이름으로 판단하므로 완벽하지 않다 — 화면에서도 그렇게 알린다 */
 const BODY_PARTS=[
-  {key:'back',  label:'허리', blocks:['hinge'],  warns:['squat']},
-  {key:'knee',  label:'무릎', blocks:['squat'],  warns:['glute']},
-  {key:'shoulder',label:'어깨',blocks:['push'],  warns:['pull']},
-  {key:'wrist', label:'손목', blocks:[],         warns:['push']},
-  {key:'ankle', label:'발목', blocks:[],         warns:['squat']},
-  {key:'neck',  label:'목',   blocks:[],         warns:['push']}
+  {key:'back',label:'허리',cats:['hinge','squat'],
+   pain:/데드리프트|렉풀|랙풀|굿모닝|바벨\s*로우|티바\s*로우|덤벨\s*로우|스쿼트|런지|레그\s*레이즈|굴곡|프론트\s*레이즈|스탠딩\s*벤치|백\s*익스텐션|케틀벨|스윙/,
+   rehab:/데드리프트|렉풀|랙풀|굿모닝|바벨\s*로우|티바\s*로우|바벨\s*스쿼트|스미스|케틀벨|스윙/},
+  {key:'knee',label:'무릎',cats:['squat'],
+   pain:/스쿼트|런지|스플릿|레그\s*프레스|힙\s*프레스|레그\s*익스텐션|스텝\s*업|스텝업|점프|버피/,
+   rehab:/런지|스플릿|바벨\s*스쿼트|스미스|브이\s*스쿼트|팬듈럼|레그\s*프레스|레그\s*익스텐션|점프|버피/},
+  {key:'shoulder',label:'어깨',cats:['push'],
+   pain:/프레스|플라이|레이즈|푸쉬|푸시|딥스|슈러그|풀업|친업|매달리기|풀\s*다운|렛풀|랫풀|만세|오버헤드|인버티드|암\s*풀/,
+   rehab:/숄더\s*프레스|벤치\s*프레스|바벨\s*프레스|인클라인|오버헤드|프론트\s*레이즈|딥스|풀업|친업|매달리기/,
+   not:/레그\s*레이즈|힙\s*프레스|레그\s*프레스/},
+  {key:'wrist',label:'손목',cats:[],
+   pain:/푸쉬업|푸시업|플랭크|네발기기|벤치\s*프레스|바벨|덤벨|원판|데드리프트|렉풀|랙풀|풀업|친업|매달리기|인버티드|딥스|티바/,
+   rehab:/푸쉬업|푸시업|네발기기|벤치\s*프레스|바벨\s*프레스|매달리기|딥스/,not:/코펜하겐/},
+  {key:'ankle',label:'발목',cats:['squat'],
+   pain:/스쿼트|런지|스플릿|카프|점프|버피|스텝|한\s*발|스탠딩.*타이|타이.*스탠딩/,
+   rehab:/런지|스플릿|카프|점프|버피|오버헤드\s*스쿼트|바벨\s*스쿼트|한\s*발/},
+  {key:'neck',label:'목',cats:[],
+   pain:/슈러그|숄더\s*프레스|오버헤드|바벨\s*스쿼트|스미스|매달리기|풀업|친업|만세|프론트\s*레이즈|레그\s*레이즈|바벨\s*프레스|스탠딩\s*벤치/,
+   rehab:/슈러그|숄더\s*프레스|오버헤드|바벨\s*스쿼트|스미스/}
 ];
 const STATES=[
   {key:'ok',   label:'괜찮음'},
@@ -3296,15 +3352,29 @@ function loadStatus(){
     .catch(()=>{});
 }
 
-function blockedCats(){
-  const out=new Set();
-  BODY_PARTS.forEach(bp=>{
-    if(bodyStatus.parts[bp.key]==='pain') bp.blocks.forEach(c=>out.add(c));
-  });
-  return out;
-}
 function warnParts(){
   return BODY_PARTS.filter(bp=>['pain','rehab'].includes(bodyStatus.parts[bp.key]));
+}
+// 지금 몸 상태에서 이 동작을 해도 되는지: block=빼기, care=가볍게, ''=괜찮음
+function bodyCheck(x,parts){
+  const st=parts||bodyStatus.parts, it=(x&&x.cat)?x:(findAtlas(x.name)||{name:x.name,cat:guessCat(x.name)});
+  const names=[it.name,x.name].concat(it.aka||[],String(it.id||'').startsWith('b:')?[it.id.slice(2)]:[]);
+  const has=re=>names.some(n=>re.test(n||''));
+  const out={block:[],care:[]};
+  BODY_PARTS.forEach(bp=>{
+    const s=st[bp.key]; if(s!=='pain'&&s!=='rehab') return;
+    if(bp.not&&has(bp.not)) return;
+    const heavy=bp.cats.includes(it.cat)||has(bp.pain);
+    if(s==='pain'?heavy:has(bp.rehab)) out.block.push(bp.label+(s==='pain'?' 통증':' 회복 중'));
+    else if(s==='rehab'&&heavy) out.care.push(bp.label+' 회복 중');
+  });
+  return {level:out.block.length?'block':out.care.length?'care':'',why:out.block.length?out.block:out.care};
+}
+const bodyOk=list=>list.filter(x=>bodyCheck(x).level!=='block');
+function bodyTag(x){
+  const c=bodyCheck(x);
+  return c.level==='block'?`<div class="body-tag">${c.why.join(' · ')} — 빼는 걸 권해요</div>`
+    :c.level==='care'?`<div class="body-tag care">${c.why.join(' · ')} — 가볍게, 아프면 멈추기</div>`:'';
 }
 
 /* 목표 시트 */
@@ -3349,6 +3419,9 @@ function openStatus(){
       const cur=statusDraft[b.dataset.p]||'ok';
       b.classList.toggle('active',cur===b.dataset.s);
     });
+    const on=Object.values(statusDraft).some(v=>v==='pain'||v==='rehab');
+    const cut=on?allItems().filter(x=>bodyCheck(x,statusDraft).level==='block').map(x=>x.name):[];
+    document.getElementById('statusPreview').innerHTML=!on?'':cut.length?`<b style="font-weight:500">루틴에서 빠지는 동작 ${cut.length}개</b><br>${esc(cut.join(', '))}`:'빠지는 동작이 없어요';
   };
   wrap.querySelectorAll('.pick').forEach(b=>b.addEventListener('click',()=>{
     statusDraft[b.dataset.p]=b.dataset.s;paint();
@@ -3747,7 +3820,7 @@ function renderBuilderList(term){
     items.forEach(it=>{
       h+=`<div class="builder-item" data-n="${esc(it.name)}" data-c="${esc(it.cue||'')}" data-r="${esc(it.role||c.label)}">
             <span class="builder-box">✓</span>
-            <span class="builder-name">${esc(it.name)}</span>
+            <span class="builder-name">${esc(it.name)}${bodyTag(it)}</span>
             <span class="builder-order"></span>
           </div>`;
     });
@@ -3836,7 +3909,7 @@ function renderPickList(term){
     h+=`<div class="builder-cat">${c.label}</div>`;
     items.forEach(it=>{
       h+=`<div class="builder-item" data-add="${esc(it.name)}" data-c="${esc(it.cue||'')}" data-r="${esc(c.label)}">
-            <span class="builder-name">${esc(it.name)}</span>
+            <span class="builder-name">${esc(it.name)}${bodyTag(it)}</span>
           </div>`;
     });
   });
@@ -3864,6 +3937,7 @@ document.getElementById('pickCancel').addEventListener('click',()=>ovPick.classL
 
 /* ===== 버전 기록 ===== */
 const CHANGELOG=[
+  {v:'34', d:'2026-12-25', body:'몸 상태 필터를 다시 만듦 — 통증이면 부담이 큰 동작을 모두 빼고, 회복 중이면 무거운 동작만 빼고 나머지는 ‘가볍게’로 표시\n동작 바꾸기, 저장한 루틴, 직접 추가할 때도 같은 기준으로 알려주고 몸 상태 창에서 빠지는 동작을 미리 보여줌\n앱에서 추가한 운동과 루틴 완료를 시트에도 추가 — 같은 날 비슷한 기록이 있으면 먼저 확인, 칼로리는 직접 입력하거나 내 최근 기록으로 추정 (스크립트 새 버전 필요)\n하루에 같은 활동을 두 번 추가할 수 있음'},
   {v:'33', d:'2026-12-25', body:'앱에서 고친 시트 기록을 시트에도 반영 (설정 › 시트 연동에서 켜기) — 시간, 동작·세트·무게, 메모\n지울 때는 시트에서도 지울지 물어보고, 지운 줄은 시트의 ‘앱에서 지운 기록’ 탭에 보관\n인터넷이 끊겨 있으면 모아 두었다가 다음에 앱을 열 때 전송'},
   {v:'32', d:'2026-12-24', body:'앱에서 한 일이 항상 우선 — 시트에서 온 기록을 앱에서 고치거나 지워도 동기화 때 되돌아가지 않음 (날짜 창에서 시트 내용으로 되돌리기도 가능)\n도감에서 바꾼 이름·기록 문구, 지운 동작도 그대로 유지\n루틴 완료 기록이 날짜 칸에 보이고 사라지지 않음 — 체크한 동작만 기록, 시트와 겹치면 한 번만 셈\n운동 중 앱이 닫혀도 체크와 입력이 남음\n저장 실패·시트 오류를 화면에 표시, 삭제 전에 한 번 확인\n기구 이름을 안 적은 시티드로우·하이로우는 왓슨과 따로, PT 숙제는 헬스로 분류\n월말 달 이동, 오전 일지 날짜, 루틴 덮어쓰기, 백업 불러오기 오류 수정'},
   {v:'31', d:'2026-12-24', body:'암풀다운을 등과 삼두로 분리 — 시트에 (삼두)라고 적으면 삼두 암풀다운으로'},
@@ -4411,12 +4485,78 @@ function applySheetWeights(rows,skip,detailOf){
 
 /* ---- 앱에서 고친 내용 → 시트 ----
    설정에 보내기 주소와 비밀 키를 넣었을 때만 동작한다. 보내지 못하면 모아 두었다가 다음에 다시 보낸다.
-   앱에서 새로 추가한 기록은 보내지 않는다(시트에 따로 적은 것과 겹칠 수 있어서). */
+   앱에서 새로 추가한 기록은 '시트에도 추가'를 켠 것만 보내고, 같은 날 비슷한 기록이 있으면 먼저 물어본다. */
 const WRITE_KEY='atlas_sheet_write_v1';   // 비밀 키가 들어 있어 백업 파일에는 넣지 않는다
 let writeCfg={url:'',key:'',queue:[],last:'',err:''};
 function loadWrite(){ return Store.get(WRITE_KEY).then(v=>{ if(v) writeCfg=Object.assign(writeCfg,JSON.parse(v)); }).catch(()=>{}); }
 function saveWrite(){ return Store.set(WRITE_KEY,JSON.stringify(writeCfg)); }
 const canWrite=()=>!!(writeCfg.url&&writeCfg.key);
+const canAdd=day=>canWrite()&&(writeCfg.ver||1)>=2&&day>=(syncCfg.from||SYNC_FROM_DEFAULT)&&day<=ymd(new Date());
+// 스크립트를 새 버전으로 바꿨는지 앱을 열 때 확인
+async function checkScript(){
+  if(!canWrite()||(writeCfg.ver||1)>=2) return;
+  try{ const j=await postSheet({op:'ping'}); if(j&&j.ok&&(j.ver||1)>(writeCfg.ver||1)){ writeCfg.ver=j.ver; await saveWrite(); } }catch(e){}
+}
+// 활동별 시트 표기: 구분, 종목, 기본 부위, 시트에서 비슷한 종목을 찾는 규칙
+const SHEET_ACT={
+  pt:['운동','PT(근력 강화)','-','^PT'], gym:['운동','웨이트 트레이닝','-','^(?!PT).*(웨이트|근력|헬스)'],
+  cardio:['활동','유산소','유산소','걷기|유산소|자전거|페달|일립틱|스텝퍼'], run:['운동','달리기','유산소','러닝|달리기|조깅|대회'],
+  pil:['활동','필라테스·요가','회복·순환','요가|필라테스'], crossfit:['운동','크로스핏','전신','크로스핏'], boxing:['운동','복싱','전신','복싱'],
+  hiit:['운동','HIIT','전신','HIIT|인터벌|서킷'], stretch:['활동','스트레칭·마사지','회복·순환','스트레칭|마사지|폼롤러|다리 올리기|L자'],
+  swim:['운동','수영','전신','수영'], climb:['운동','클라이밍','전신','클라이밍'], hike:['운동','등산','하체','등산'], etc:['활동','기타 활동','-','기타']
+};
+// 메모를 동작 줄과 느낌 글로 나눈다. 헬스·PT 등은 '·'가 없어도 동작처럼 생긴 줄이면 동작으로 본다
+function splitMemo(e){
+  const moves=[],notes=[], lift=['gym','pt','crossfit','hiit'].includes(e.act);
+  const tidy=t=>t.replace(/(\d+(?:\.\d+)?)\s*kg\s+(\d+)\s*회?\s*[×x*]\s*(\d+)\s*(?:세트)?/i,'$1kg×$2×$3')
+    .replace(/(\d+(?:\.\d+)?)\s*kg\s+(\d+)\s*회/i,'$1kg×$2').replace(/(\d+(?:\.\d+)?)\s*kg\s*[×x*]\s*(\d+)\s*세트/i,'$1kg $2세트')
+    .replace(/(\d+)\s*회\s*[×x*]\s*(\d+)\s*(?:세트)?/,'$1×$2').trim();
+  const like=t=>{
+    if(findAtlas(t)) return true;
+    const head=t.split(/\d/)[0].trim();
+    return t.length<=40&&head.length>=2&&!NOT_A_MOVE.test(head)&&/\d\s*(?:kg|회|세트|개)|\d\s*[×x*]\s*\d/i.test(t);
+  };
+  String(e.memo||'').split('\n').map(x=>x.trim()).filter(Boolean).forEach(l=>{
+    if(/^·/.test(l)){ const t=l.replace(/^·\s*/,''); if(t) moves.push(tidy(t)); return; }
+    const bits=l.split(/\s+\/\s+|,\s*(?=[가-힣])/).map(x=>x.trim()).filter(Boolean);
+    if(lift&&bits.every(like)) bits.forEach(t=>moves.push(tidy(t)));
+    else notes.push(l.replace(/\s*\(약 \d+분\)$/,''));
+  });
+  return {moves,notes};
+}
+function partOf(act,moves){
+  const cats=new Set();
+  moves.forEach(m=>{ const n=(parseSheetMoves(m)[0]||{}).name||m, it=findAtlas(n)||findExercise([n,'']); cats.add(it?it.cat:guessCat(n)); });
+  const g=(label,arr)=>{ const x=arr.filter(([k])=>k.some(c=>cats.has(c))).map(a=>a[1]); return x.length?`${label}(${x.join('·')})`:''; };
+  return [g('상체',[[['pull'],'등'],[['push'],'가슴·어깨']]),g('하체',[[['glute'],'둔근'],[['hamstring','hinge'],'햄스트링'],[['squat'],'허벅지']]),(cats.has('core')||cats.has('align'))?'코어':'']
+    .filter(Boolean).join('+')||SHEET_ACT[act][2];
+}
+// 칼로리를 비워 두면 시트에 쌓인 내 최근 기록(분당 소모)으로 추정한다. 기록이 2건보다 적으면 비워 둔다
+function kcalGuess(act,min){
+  const m=parseFloat(min); if(!(m>0)) return null;
+  const xs=[];
+  Object.keys(calData).sort().forEach(k=>normalizeDay(calData[k]).forEach(e=>{
+    if(e.src!=='sheet'||e.act!==act||!e.base) return;
+    const t=parseFloat(e.base.min), c=String(e.base.memo||'').split('\n')[0].match(/([\d.]+)(?:~([\d.]+))?kcal/);
+    if(t>=10&&c) xs.push(((+c[1])+(+(c[2]||c[1])))/2/t);
+  }));
+  const last=xs.slice(-8); if(last.length<2) return null;
+  const v=last.reduce((a,b)=>a+b,0)/last.length*m, r=x=>Math.round(x/10)*10;
+  return {lo:r(v*.85),hi:r(v*1.15),mid:r(v)};
+}
+function sheetRow(e){
+  const a=SHEET_ACT[e.act]||SHEET_ACT.etc, {moves,notes}=splitMemo(e), k=parseFloat(e.kcal), g=k>0?null:kcalGuess(e.act,e.min);
+  const km=parseFloat(e.dist)>0?[parseFloat(e.dist)+'km']:[];
+  return {type:a[0],name:a[1],part:partOf(e.act,moves),detail:km.concat(moves).join(' / ')||'-',min:String(e.min||'').trim(),
+    kcalLo:k>0?k:g?g.lo:'',kcalHi:k>0?k:g?g.hi:'',src:k>0?'직접 입력':g?'추정':'미입력',
+    memo:'앱에서 입력'+(g?' · 칼로리는 최근 기록 평균으로 추정':'')+(notes.length?'\n[앱] '+notes.join(' '):'')};
+}
+function queueAdd(day,e,force){
+  if(!e.aid) e.aid='a'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+  dropAdd(e.aid);
+  writeCfg.queue.push({op:'add',day,aid:e.aid,row:sheetRow(e),notes:splitMemo(e).notes,same:(SHEET_ACT[e.act]||SHEET_ACT.etc)[3],force:!!force});
+}
+function dropAdd(aid){ writeCfg.queue=writeCfg.queue.filter(x=>x.aid!==aid); }
 async function postSheet(body){
   const res=await fetch(writeCfg.url,{method:'POST',body:JSON.stringify(Object.assign({key:writeCfg.key},body))});
   return res.json();
@@ -4439,7 +4579,7 @@ function sheetPatch(e){
   }
   return set;
 }
-function unqueue(day,base){ writeCfg.queue=writeCfg.queue.filter(x=>!(x.day===day&&x.base.name===base.name&&sameBase(x.base,base))); }
+function unqueue(day,base){ writeCfg.queue=writeCfg.queue.filter(x=>!(x.base&&x.day===day&&x.base.name===base.name&&sameBase(x.base,base))); }
 function queueItem(it){
   unqueue(it.day,it.base);   // 아직 못 보낸 같은 기록이 있으면 새 내용으로 바꾼다
   writeCfg.queue.push(it);
@@ -4466,15 +4606,41 @@ function askSheetDelete(n){
   return canWrite()&&confirm(`시트에서도 ${n}건을 지울까요?\n지운 줄은 시트의 '앱에서 지운 기록' 탭에 남아요.\n취소하면 앱에서만 지워져요.`);
 }
 let flushing=null;
-function flushWrites(){ return flushing||(flushing=doFlush().catch(e=>{console.warn('write',e);return 0;}).finally(()=>{flushing=null;})); }
-async function doFlush(){
+function flushWrites(ask){ return flushing||(flushing=doFlush(ask).catch(e=>{console.warn('write',e);return 0;}).finally(()=>{flushing=null;})); }
+async function doFlush(ask){
   if(!canWrite()||!writeCfg.queue.length) return 0;
   let n=0, cal=false;
   writeCfg.err='';
   while(writeCfg.queue.length){
     const it=writeCfg.queue[0];
     let j=null;
-    try{ j=await postSheet({op:it.op,day:it.day,row:it.base.raw,set:it.set}); }catch(e){}
+    try{ j=await postSheet(it.op==='add'?{op:'add',id:it.aid,day:it.day,row:it.row,same:it.same,force:it.force}:{op:it.op,day:it.day,row:it.base.raw,set:it.set}); }catch(e){}
+    if(it.op==='add'){
+      const list=normalizeDay(calData[it.day]), at=list.findIndex(x=>x.aid===it.aid);
+      if(j&&j.ok&&j.row){
+        writeCfg.queue=writeCfg.queue.filter(x=>x!==it); n++;
+        if(at>=0){   // 이제 시트 기록이 된다. 느낌 글은 앱에 그대로 남긴다
+          const e=sheetEntry(j.row);
+          if(it.notes.length){ e.memo=e.base.memo+'\n'+it.notes.join('\n'); e.ov={memo:e.memo}; }
+          list[at]=e; calData[it.day]=recFromEntries(list); cal=true;
+          if(j.again&&(String(j.row.min)!==String(it.row.min)||j.row.detail!==it.row.detail)){   // 첫 전송 뒤에 앱에서 고친 내용
+            const w=sheetEntry(Object.assign({},j.row,{min:it.row.min,detail:it.row.detail}));
+            e.ov=Object.assign({},e.ov||{},{min:w.min,memo:w.base.memo+(it.notes.length?'\n'+it.notes.join('\n'):'')}); e.min=w.min; e.memo=e.ov.memo;
+            queueEdits(it.day,[e]);
+          }
+        }
+        writeCfg.last=new Date().toISOString();
+        continue;
+      }
+      if(j&&j.error==='similar'&&ask&&confirm(`시트에 같은 날 비슷한 기록이 있어요.\n${j.rows.map(r=>'· '+r.name+(r.min?' '+r.min+'분':'')).join('\n')}\n그래도 따로 추가할까요?`)){ it.force=true; continue; }
+      if(j&&['similar','gone','bad'].includes(j.error)){   // 앱에만 남긴다
+        writeCfg.queue=writeCfg.queue.filter(x=>x!==it);
+        if(at>=0){ delete list[at].aid; calData[it.day]=recFromEntries(list); cal=true; }
+        writeCfg.err=j.error==='similar'?(ask?'':`${it.day.slice(5).replace('-','/')} ${it.row.name}: 시트에 비슷한 기록이 있어 앱에만 뒀어요`):'시트에 추가하지 못했어요';
+        continue;
+      }
+      if(j&&j.error==='op'){ writeCfg.ver=1; writeCfg.err='스크립트를 새 버전으로 바꿔주세요'; break; }
+    }
     const done=j&&(j.ok||(it.op==='delete'&&j.error==='gone'));
     if(!done&&!(j&&j.error==='notfound')){   // 남겨 두고 다음에 다시
       writeCfg.err=j&&j.error==='key'?'비밀 키가 맞지 않아요':navigator.onLine===false?'':'시트에 아직 못 보냈어요';
@@ -4486,7 +4652,7 @@ async function doFlush(){
     if(it.op==='edit'&&j.row){
       // 시트가 바뀌었으니 앱이 기억하는 '시트 원본'도 새 내용으로 맞춘다
       const nb=sheetEntry(j.row).base, was=it.base;
-      writeCfg.queue.forEach(x=>{ if(x.day===it.day&&x.base.name===was.name&&sameBase(x.base,was)) x.base=nb; });
+      writeCfg.queue.forEach(x=>{ if(x.base&&x.day===it.day&&x.base.name===was.name&&sameBase(x.base,was)) x.base=nb; });
       const list=normalizeDay(calData[it.day]), e=list.find(x=>x.src==='sheet'&&x.base&&x.base.name===was.name&&sameBase(x.base,was));
       if(e){
         e.base=nb;
@@ -4505,8 +4671,8 @@ async function doFlush(){
 async function sendAndSync(queued){
   if(canWrite()) await saveWrite();   // 되돌려서 보낼 것이 없어진 경우도 저장
   if(queued){
-    const n=await flushWrites();
-    toast(n>=queued&&!writeCfg.queue.length&&!writeCfg.err?'시트에도 반영했어요':writeCfg.err&&!writeCfg.queue.length?'앱에만 저장했어요 · '+writeCfg.err:'앱에 저장했어요 · 시트에는 연결되면 보낼게요');
+    const n=await flushWrites(true);
+    toast(n<queued&&!writeCfg.queue.length&&!writeCfg.err?'앱에만 저장했어요':n>=queued&&!writeCfg.queue.length&&!writeCfg.err?'시트에도 반영했어요':writeCfg.err&&!writeCfg.queue.length?'앱에만 저장했어요 · '+writeCfg.err:'앱에 저장했어요 · 시트에는 연결되면 보낼게요');
   }
   await syncFromSheet(true);
 }
@@ -4520,7 +4686,7 @@ function writeState(){
   if(!canWrite()) return '꺼져 있어요. 주소와 비밀 키를 넣으면 앱에서 고친 기록이 시트에도 반영돼요.';
   const t=writeCfg.last?new Date(writeCfg.last):null, q=writeCfg.queue.length;
   return (writeCfg.err?'⚠ '+esc(writeCfg.err)+'<br>':'')+'켜져 있어요'+(q?` · 보낼 것 ${q}건`:'')+(t?` · 마지막 전송 ${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`:'')
-    +'<br>시간, 동작·세트·무게, 메모를 고치면 시트에 반영돼요. 앱에서 새로 추가한 기록은 보내지 않아요.';
+    +'<br>시간, 동작·세트·무게, 메모를 고치면 시트에 반영돼요. '+((writeCfg.ver||1)>=2?'새로 추가한 기록은 ‘시트에도 추가’를 켜면 들어가요.':'새로 추가한 기록까지 보내려면 스크립트를 새 버전으로 바꿔주세요.');
 }
 function writeBoxHtml(){
   return `<div class="sync-box"><div class="label" style="margin-bottom:6px">고친 내용 시트로 보내기</div>
@@ -4544,7 +4710,7 @@ function wireWriteBox(){
       document.getElementById('wState').textContent=j&&j.error==='key'?'⚠ 비밀 키가 맞지 않아요':'⚠ 연결하지 못했어요. 배포할 때 액세스 권한을 ‘모든 사용자’로 했는지 확인해주세요';
       return;
     }
-    writeCfg.err=''; await saveWrite();
+    writeCfg.err=''; writeCfg.ver=j.ver||1; await saveWrite();
     toast(`연결됐어요 · ${j.title}`);
     const old=pendingEdits();
     if(old.length&&confirm(`앱에서 이미 고쳐 둔 기록 ${old.length}건도 시트에 보낼까요?`)){
@@ -4609,7 +4775,7 @@ function wireSyncBox(){
     syncFromSheet(false);
   });
 }
-document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') syncFromSheet(true); });
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ checkScript(); syncFromSheet(true); } });
 
 /* ---- init ---- */
 renderPickers();
@@ -4688,7 +4854,7 @@ loadAll()
   .then(()=>mergeTypos().catch(e=>console.warn('merge',e)))
   .then(()=>repairOld().catch(e=>console.warn('repair',e)))
   .then(()=>restoreDraft().catch(e=>console.warn('draft',e)))
-  .then(()=>{renderAtlas();renderCalendar();paintLede();syncFromSheet(true);});
+  .then(()=>{renderAtlas();renderCalendar();paintLede();checkScript();syncFromSheet(true);});
 </script>
 </body>
 </html>
